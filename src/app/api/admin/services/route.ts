@@ -1,40 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/app/api/admin/_utils";
+import { admin } from "@/app/api/admin/_utils";
+import { getServices, serviceProfile } from "@/lib/catalog";
+import { serviceMutationSchema } from "@/lib/barbershop";
+import { json } from "@/lib/barbershop-api";
 import { prisma } from "@/lib/prisma";
-import { getServices, serviceMutationSchema } from "@/lib/barbershop";
-import { barbershopErrorResponse } from "@/lib/barbershop-api";
 
-export const runtime = "nodejs";
+export const GET = admin(async () => json({ items: await getServices() }));
 
-export async function GET(req: NextRequest) {
-  const auth = await requireAdmin(req);
-  if (auth) return auth;
-
-  try {
-    const items = await getServices();
-    return NextResponse.json({ items });
-  } catch (error) {
-    return barbershopErrorResponse(error);
-  }
-}
-
-export async function POST(req: NextRequest) {
-  const auth = await requireAdmin(req);
-  if (auth) return auth;
-
-  try {
-    const data = serviceMutationSchema.parse(await req.json());
-    const item = await prisma.service.create({
-      data: {
-        name: data.name,
-        description: data.description ?? null,
-        durationMinutes: data.durationMinutes,
-        priceCents: data.priceCents,
-        isActive: data.isActive ?? true,
-      },
-    });
-    return NextResponse.json({ item }, { status: 201 });
-  } catch (error) {
-    return barbershopErrorResponse(error);
-  }
-}
+export const POST = admin(async (req) => {
+  const data = serviceMutationSchema.omit({ approveDemo: true }).parse(await req.json());
+  return json({ item: serviceProfile(await prisma.service.create({ data })) }, 201);
+});

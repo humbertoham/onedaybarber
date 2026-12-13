@@ -1,28 +1,23 @@
-type SecurityHeader = { key: string; value: string };
-
 const csp = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
   "frame-ancestors 'none'",
-  "img-src 'self' data: https:",
+  "frame-src https://www.google.com/maps/embed",
+  "form-action 'self'",
+  "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.mercadopago.com https://www.mercadopago.com",
-  "connect-src 'self' https://api.mercadopago.com https://*.mercadopago.com",
-  "frame-src https://*.mercadopago.com https://www.mercadopago.com",
+  process.env.NODE_ENV === "development" ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self' 'unsafe-inline'",
+  "connect-src 'self'",
 ].join("; ");
 
-export function getSecurityHeaders(): SecurityHeader[] {
+export function getSecurityHeaders() {
   return [
     { key: "X-Frame-Options", value: "DENY" },
     { key: "X-Content-Type-Options", value: "nosniff" },
-    { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-    {
-      key: "Permissions-Policy",
-      value:
-        "camera=(), microphone=(), geolocation=(), payment=(self \"https://www.mercadopago.com\" \"https://*.mercadopago.com\")",
-    },
+    { key: "Referrer-Policy", value: "no-referrer" },
+    { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
     { key: "Content-Security-Policy", value: csp },
   ];
 }

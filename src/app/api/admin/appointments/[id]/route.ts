@@ -1,45 +1,17 @@
-import { AppointmentStatus } from "@prisma/client";
-import { NextRequest, NextResponse } from "next/server";
-import { getUserFromSession, requireAdmin } from "@/app/api/admin/_utils";
-import { enforceAdminMutationRateLimit } from "@/lib/api-security";
-import { BarbershopError, updateAppointmentStatus } from "@/lib/barbershop";
-import { barbershopErrorResponse } from "@/lib/barbershop-api";
+import { admin } from "@/app/api/admin/_utils";
+import { adminAppointment, appointmentInclude, appointmentUpdateSchema, updateAppointment } from "@/lib/barbershop";
+import { json } from "@/lib/barbershop-api";
+import { prisma } from "@/lib/prisma";
+import { idSchema } from "@/lib/scheduling";
 
-export const runtime = "nodejs";
+type Context = { params: Promise<{ id: string }> };
 
-type Ctx = { params: Promise<{ id: string }> };
+export const GET = admin(async (_req, _actor, { params }: Context) => {
+  const id = idSchema.parse((await params).id);
+  return json({ item: adminAppointment(await prisma.appointment.findUniqueOrThrow({ where: { id }, include: appointmentInclude })) });
+});
 
-export async function PATCH(req: NextRequest, ctx: Ctx) {
-  const auth = await requireAdmin(req);
-  if (auth) return auth;
-
-  try {
-    const actor = await getUserFromSession(req);
-    const limited = await enforceAdminMutationRateLimit(
-      req,
-      actor?.id,
-      "appointments:update-status"
-    );
-    if (limited) return limited;
-
-    const { id } = await ctx.params;
-    const body = (await req.json().catch(() => ({}))) as {
-      status?: string;
-      cancellationReason?: string | null;
-    };
-
-    if (!body.status || !(body.status in AppointmentStatus)) {
-      throw new BarbershopError("INVALID_INPUT", "INVALID_STATUS");
-    }
-
-    const item = await updateAppointmentStatus(
-      id,
-      AppointmentStatus[body.status as keyof typeof AppointmentStatus],
-      body.cancellationReason,
-      { actorId: actor?.id ?? null }
-    );
-    return NextResponse.json({ item });
-  } catch (error) {
-    return barbershopErrorResponse(error);
-  }
-}
+export const PATCH = admin(async (req, actor, { params }: Context) => {
+  const id = idSchema.parse((await params).id);
+  return json({ item: adminAppointment(await updateAppointment(id, appointmentUpdateSchema.parse(await req.json()), actor)) });
+});

@@ -1,16 +1,9 @@
 import AdminHeader from "@/components/admin/AdminHeader";
-import AdminPageFrame from "@/components/admin/AdminPageFrame";
-import AdminPenaltiesClient from "@/components/admin/AdminPenaltiesClient";
+import AdminCustomers from "@/components/admin/AdminCustomers";
 
-export default function AdminClientesPage() {
-  return (
-    <AdminPageFrame>
-      <AdminHeader
-        title="Clientes"
-        description="Revisa penalizaciones por no-show, bloqueos temporales y cuotas pendientes de $100 MXN."
-      />
-
-      <AdminPenaltiesClient />
-    </AdminPageFrame>
-  );
+export default function CustomersPage() {
+  return <>
+    <AdminHeader title="Clientes" description="Consulta los datos de contacto y abre la reservación para corregir un nombre o teléfono." />
+    <AdminCustomers />
+  </>;
 }

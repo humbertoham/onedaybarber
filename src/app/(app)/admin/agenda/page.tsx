@@ -1,21 +1,5 @@
-import AdminAgendaClient from "@/components/admin/AdminAgendaClient";
-import AdminHeader from "@/components/admin/AdminHeader";
-import AdminPageFrame from "@/components/admin/AdminPageFrame";
+import { redirect } from "next/navigation";
 
-type Props = {
-  searchParams: Promise<{ date?: string }>;
-};
-
-export default async function AdminAgendaPage({ searchParams }: Props) {
-  const params = await searchParams;
-
-  return (
-    <AdminPageFrame>
-      <AdminHeader
-        title="Agenda diaria"
-        description="Vista operativa para atender el dia: citas, bloqueos, WhatsApp manual y cliente presencial."
-      />
-      <AdminAgendaClient initialDate={params.date} />
-    </AdminPageFrame>
-  );
+export default function Page() {
+  redirect("/admin/calendario");
 }

@@ -434,11 +434,21 @@ model Barber {
   bio         String?
   specialties String[] @default([])
   isActive    Boolean  @default(true)
+  isBookable  Boolean  @default(true)
+  isDemo      Boolean  @default(false)
+  displayOrder Int     @default(0)
+  restrictServices Boolean @default(false)
+  weeklyHours Json?
+  photoKey    String?  @unique
+  photoType   String?
+  photoBytes  Int?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   appointments Appointment[]
+  services Service[] @relation("BarberServices")
   blockedSlots BlockedSlot[]
+  exceptions ScheduleException[]
 
   @@index([isActive])
 }
@@ -447,15 +457,45 @@ model Service {
   id              String   @id @default(cuid())
   name            String
   description     String?
-  durationMinutes Int
+  details         String?
+  category        String?
+  durationMinutes Int @default(60)
   priceCents      Int
+  displayOrder    Int @default(0)
+  photoKey        String? @unique
+  photoType       String?
+  photoBytes      Int?
   isActive        Boolean  @default(true)
+  isBookable      Boolean  @default(true)
+  isDemo          Boolean  @default(false)
+  referencePhoto  String?
+  photoAlt        String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   appointments Appointment[]
+  barbers Barber[] @relation("BarberServices")
+  haircuts HaircutStyle[]
 
   @@index([isActive])
+  @@index([isActive, displayOrder, name])
+}
+
+model HaircutStyle {
+  id             String   @id @default(cuid())
+  name           String
+  description    String
+  characteristics String
+  displayOrder   Int      @default(0)
+  isVisible      Boolean  @default(true)
+  isDemo         Boolean  @default(false)
+  serviceId      String?
+  service        Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  referencePhoto String?
+  photoAlt       String?
+  photoKey       String?  @unique
+  photoType      String?
+  photoBytes     Int?
 }
 
 model Appointment {
@@ -469,7 +509,15 @@ model Appointment {
   appointmentDate    DateTime                 @db.Date
   startTime          String                   @db.VarChar(5)
   endTime            String                   @db.VarChar(5)
-  status             AppointmentStatus        @default(PENDING)
+  status             AppointmentStatus        @default(CONFIRMED)
+  hourly             Boolean                  @default(true)
+  scheduledTimeZone  String                   @default("America/Chihuahua")
+  startAt            DateTime?                @db.Timestamptz(3)
+  endAt              DateTime?                @db.Timestamptz(3)
+  priceCents         Int
+  paidAt             DateTime?                @db.Timestamptz(3)
+  requestKey         String?                  @unique
+  requestHash        String?
   paymentMethod      AppointmentPaymentMethod @default(CASH)
   paymentStatus      AppointmentPaymentStatus @default(UNPAID)
   notes              String?
@@ -488,6 +536,57 @@ model Appointment {
   @@index([appointmentDate])
   @@index([barberId, appointmentDate, startTime])
   @@index([status])
+  @@index([paidAt])
+}
+
+model BusinessSettings {
+  id                Int    @id @default(1)
+  name              String @default("ONE DAY Barbería")
+  phone             String @default("614 443 4347")
+  address           String @default("Av. Heróico Colegio Militar #9103")
+  bookingDays       Int    @default(30)
+  cancellationHours Int    @default(3)
+  whatsappNumber String?
+  instagramUrl   String? @default("https://www.instagram.com/onedaybarberia/")
+  facebookUrl    String? @default("https://www.facebook.com/share/1CxLhjCfgf/")
+  weeklyHours       Json   @default("[]")
+  onlineBookingEnabled Boolean @default(false)
+  demoSeededAt DateTime?
+  bookingReviewRequired Boolean @default(true)
+}
+
+model BusinessClosure {
+  date   DateTime @id @db.Date
+  reason String?
+}
+
+model SitePhoto {
+  id           String  @id
+  alt          String?
+  isVisible    Boolean @default(true)
+  displayOrder Int     @default(0)
+  photoKey     String? @unique
+  photoType    String?
+  photoBytes   Int?
+}
+
+model ScheduleException {
+  id       String   @id @default(cuid())
+  barberId String
+  barber   Barber   @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  date     DateTime @db.Date
+  hours    Json
+  reason   String?
+
+  @@unique([barberId, date])
+}
+
+model BookingRateLimit {
+  key       String   @id
+  count     Int
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
 }
 
 model AppointmentCancellationToken {

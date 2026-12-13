@@ -1,448 +1,153 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
-import {
-  FiAlertTriangle,
-  FiCheckCircle,
-  FiScissors,
-  FiTrash2,
-  FiUser,
-} from "react-icons/fi";
-import type { Barber } from "@/lib/types";
-import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import EmptyState from "@/components/ui/EmptyState";
-import InitialsAvatar from "@/components/ui/InitialsAvatar";
-import SectionCard from "@/components/ui/SectionCard";
-import StatusBadge from "@/components/ui/StatusBadge";
+import { useEffect, useState } from "react";
+import BarberAvatar from "@/components/ui/BarberAvatar";
+import { requestJson, sendJson } from "@/lib/client-api";
+import { useApi } from "@/lib/use-api";
+import type { Barber, Service } from "@/lib/types";
+import { AdminError, AdminField } from "./AdminFeedback";
+import AdminBarberSchedule from "./AdminBarberSchedule";
 
-type ListResponse<T> = { items: T[] };
+type Editor = { barber: Barber | null; section: "profile" | "schedule" };
 
-type BarberForm = {
-  name: string;
-  bio: string;
-  specialties: string;
-  isActive: boolean;
-};
-
-const initialForm: BarberForm = {
-  name: "",
-  bio: "",
-  specialties: "",
-  isActive: true,
-};
-
-async function responseError(response: Response, fallback: string) {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string; message?: string }
-    | null;
-  return data?.message ?? data?.error ?? fallback;
+export default function AdminBarbersClient() {
+  const [edit, setEdit] = useState<Editor>();
+  const [revision, refresh] = useState(0);
+  const [success, setSuccess] = useState("");
+  const list = useApi<{ items: Barber[] }>("/api/admin/barbers", revision);
+  const services = useApi<{ items: Service[] }>("/api/admin/services");
+  return <div className="space-y-4">
+    <button className="btn-primary" onClick={() => setEdit({ barber: null, section: "profile" })}>Nuevo barbero</button>
+    <AdminError error={list.error ?? services.error} />
+    {list.loading && <p role="status">Cargando barberos…</p>}
+    {success && <p role="status" className="rounded-sm bg-emerald-50 p-3 text-emerald-900">{success}</p>}
+    {list.data?.items.length === 0 && <p role="status">Todavía no hay barberos.</p>}
+    <div className="grid gap-3 sm:grid-cols-2">
+      {list.data?.items.map((barber) => <article className="min-w-0 rounded-sm border border-border bg-white p-4" key={barber.id}>
+        <div className="flex items-center gap-3"><BarberAvatar name={barber.name} imageUrl={barber.imageUrl} className="h-14 w-14" />
+          <div className="min-w-0"><h3 className="break-words font-bold">{barber.name}</h3><p className="text-sm">
+            {barber.isActive ? "Activo" : "Inactivo"}{barber.isDemo && " · Perfil de ejemplo"}
+          </p></div>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button className="btn-outline" onClick={() => setEdit({ barber, section: "profile" })}>Editar perfil</button>
+          <button className="btn-outline" onClick={() => setEdit({ barber, section: "schedule" })}>Horarios</button>
+        </div>
+      </article>)}
+    </div>
+    {edit && <section className="space-y-4 rounded-sm border border-border bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-display text-xl font-bold">{edit.section === "schedule" ? "Horarios de " + edit.barber?.name : edit.barber ? "Editar " + edit.barber.name : "Crear barbero"}</h2>
+        <button className="btn-outline" onClick={() => setEdit(undefined)}>Cerrar edición</button>
+      </div>
+      {edit.section === "schedule" && edit.barber ? <AdminBarberSchedule key={edit.barber.id} id={edit.barber.id} /> :
+        <BarberForm key={edit.barber?.id ?? "new"} barber={edit.barber} services={services.data?.items} onDelete={(message) => {
+          setEdit(undefined);
+          setSuccess(message);
+          refresh((value) => value + 1);
+        }} onSave={(barber, message, complete) => {
+          setSuccess(message);
+          setEdit(complete ? undefined : { barber, section: "profile" });
+          refresh((value) => value + 1);
+        }} />}
+    </section>}
+  </div>;
 }
 
-function barberToForm(barber: Barber): BarberForm {
-  return {
-    name: barber.name,
-    bio: barber.bio ?? "",
-    specialties: barber.specialties.join(", "),
-    isActive: barber.isActive,
-  };
-}
-
-function toPayload(form: BarberForm) {
-  return {
-    name: form.name,
-    bio: form.bio,
-    specialties: form.specialties,
-    isActive: form.isActive,
-  };
-}
-
-export function AdminBarbersClient() {
-  const [barbers, setBarbers] = useState<Barber[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, BarberForm>>({});
-  const [form, setForm] = useState<BarberForm>(initialForm);
-  const [loading, setLoading] = useState(true);
-  const [savingId, setSavingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Barber | null>(null);
-
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/admin/barbers", { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudieron cargar los barberos."));
-      }
-      const data = (await res.json()) as ListResponse<Barber>;
-      setBarbers(data.items);
-      setDrafts(Object.fromEntries(data.items.map((barber) => [barber.id, barberToForm(barber)])));
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Error al cargar barberos.");
-    } finally {
-      setLoading(false);
-    }
-  }
+function BarberForm({ barber, services, onSave, onDelete }: {
+  barber: Barber | null; services?: Service[]; onSave: (barber: Barber, message: string, complete: boolean) => void; onDelete: (message: string) => void;
+}) {
+  const [form, setForm] = useState({ name: barber?.name ?? "", bio: barber?.bio ?? "",
+    specialties: barber?.specialties.join(", ") ?? "", isActive: barber?.isActive ?? true, isBookable: barber?.isBookable ?? true,
+    displayOrder: barber?.displayOrder ?? 0, serviceIds: barber?.serviceIds ?? null, approveDemo: false });
+  const [file, setFile] = useState<File>();
+  const [preview, setPreview] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    load();
-  }, []);
+    if (!preview) return;
+    return () => URL.revokeObjectURL(preview);
+  }, [preview]);
 
-  async function createBarber(event: FormEvent<HTMLFormElement>) {
+  async function removeBarber() {
+    if (!barber || busy || !window.confirm("¿Eliminar el perfil de este barbero?")) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { cleanupPending } = await requestJson<{ cleanupPending: boolean }>("/api/admin/barbers/" + barber.id, { method: "DELETE" });
+      onDelete(cleanupPending ? "Perfil eliminado. La imagen quedó pendiente de retirar." : "Perfil eliminado.");
+    } catch (failure) { setError(failure); }
+    finally { setBusy(false); }
+  }
+
+  async function submit(event: React.FormEvent) {
     event.preventDefault();
-    setSavingId("new");
-    setError(null);
-    setSuccess(null);
+    if (busy || (barber?.isActive && !form.isActive && !window.confirm("¿Desactivar este barbero?"))) return;
+    if (file && file.size > 3 * 1024 * 1024) { setError("La foto debe pesar menos de 3 MB."); return; }
+    setError(undefined);
+    setBusy(true);
     try {
-      const res = await fetch("/api/admin/barbers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toPayload(form)),
+      const url = "/api/admin/barbers";
+      const { item } = await sendJson<{ item: Barber }>(barber ? url + "/" + barber.id : url, barber ? "PATCH" : "POST", {
+        ...form, specialties: form.specialties.split(",").map((entry) => entry.trim()).filter(Boolean),
       });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudo crear el barbero."));
+      let image = { imageUrl: item.imageUrl, cleanupPending: false };
+      try {
+        const photoUrl = url + "/" + item.id + "/photo";
+        if (file) {
+          const body = new FormData();
+          body.set("photo", file);
+          image = await requestJson(photoUrl, { method: "POST", body });
+        } else if (remove) image = await requestJson(photoUrl, { method: "DELETE" });
+      } catch (failure) {
+        onSave(item, "Perfil guardado. La foto sigue pendiente. " + (failure as Error).message, false);
+        setError(failure);
+        return;
       }
-      setSuccess("Barbero creado correctamente.");
-      setForm(initialForm);
-      await load();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Error al guardar.");
-    } finally {
-      setSavingId(null);
-    }
+      onSave({ ...item, imageUrl: image.imageUrl }, image.cleanupPending ?
+        "Perfil guardado. La imagen anterior quedó pendiente de limpieza en el almacenamiento." : "Perfil guardado.", true);
+    } catch (failure) { setError(failure); }
+    finally { setBusy(false); }
   }
 
-  async function updateBarber(id: string, patch?: Partial<BarberForm>) {
-    const currentDraft = drafts[id];
-    if (!currentDraft) {
-      setError("No se encontro el barbero para editar.");
-      return;
-    }
-
-    const draft = { ...currentDraft, ...patch };
-    setSavingId(id);
-    setError(null);
-    setSuccess(null);
-    try {
-      const res = await fetch(`/api/admin/barbers/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toPayload(draft)),
-      });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudo actualizar el barbero."));
-      }
-      setSuccess(patch?.isActive === undefined ? "Barbero actualizado." : "Estado actualizado.");
-      await load();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Error al guardar.");
-    } finally {
-      setSavingId(null);
-    }
-  }
-
-  async function deleteBarber(barber: Barber) {
-    setSavingId(`delete:${barber.id}`);
-    setError(null);
-    setSuccess(null);
-    try {
-      const res = await fetch(`/api/admin/barbers/${barber.id}`, { method: "DELETE" });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudo eliminar el barbero."));
-      }
-      setSuccess("Barbero eliminado.");
-      await load();
-    } catch (deleteError) {
-      const message = deleteError instanceof Error ? deleteError.message : "Error al eliminar.";
-      setError(message);
-      throw new Error(message);
-    } finally {
-      setSavingId(null);
-    }
-  }
-
-  function setDraft(id: string, patch: Partial<BarberForm>) {
-    setDrafts((current) => ({
-      ...current,
-      [id]: { ...current[id], ...patch },
-    }));
-  }
-
-  const activeCount = barbers.filter((barber) => barber.isActive).length;
-
-  return (
-    <div className="space-y-6">
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700"
-        >
-          <FiAlertTriangle aria-hidden className="mt-0.5 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-      {success && (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold text-emerald-700"
-        >
-          <FiCheckCircle aria-hidden className="mt-0.5 shrink-0" />
-          <span>{success}</span>
-        </div>
-      )}
-
-      <SectionCard
-        kicker="Nuevo barbero"
-        title="Agregar barbero"
-        description="Da de alta al equipo con los datos necesarios para operar la agenda. No se piden ni se guardan fotos."
-      >
-        <form onSubmit={createBarber} className="grid gap-5 lg:grid-cols-[auto_1fr]">
-          <InitialsAvatar
-            name={form.name || "ONE DAY"}
-            decorative
-            className="h-16 w-16 text-xl"
-          />
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="grid gap-2 text-sm font-black text-neutral-950">
-              Nombre
-              <input
-                className="input"
-                required
-                autoComplete="name"
-                value={form.name}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, name: event.target.value }))
-                }
-                placeholder="Nombre del barbero"
-              />
-            </label>
-            <label className="grid gap-2 text-sm font-black text-neutral-950">
-              Especialidades
-              <input
-                className="input"
-                value={form.specialties}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, specialties: event.target.value }))
-                }
-                placeholder="Fade, barba, clasico"
-              />
-            </label>
-            <label className="flex items-end gap-3 text-sm font-black text-neutral-950">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-[var(--color-brand)]"
-                checked={form.isActive}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, isActive: event.target.checked }))
-                }
-              />
-              Disponible para reservas
-            </label>
-            <label className="grid gap-2 text-sm font-black text-neutral-950 md:col-span-2">
-              Bio
-              <textarea
-                className="input min-h-24"
-                value={form.bio}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, bio: event.target.value }))
-                }
-                placeholder="Trayectoria, estilo y trato con el cliente."
-              />
-            </label>
-            <div className="md:col-span-2">
-              <button className="btn-primary" disabled={savingId === "new"}>
-                {savingId === "new" ? "Guardando..." : "Crear barbero"}
-              </button>
-            </div>
-          </div>
-        </form>
-      </SectionCard>
-
-      <SectionCard
-        kicker="Equipo"
-        title="Barberos registrados"
-        description={
-          barbers.length
-            ? `${activeCount} activos de ${barbers.length} registrados.`
-            : "Crea el primer barbero para empezar a recibir reservas asignadas."
-        }
-      >
-        {loading ? (
-          <div
-            role="status"
-            className="rounded-2xl border border-stone-200 bg-cream/40 p-6 text-center text-sm font-semibold text-neutral-500"
-          >
-            Cargando barberos...
-          </div>
-        ) : barbers.length === 0 ? (
-          <EmptyState
-            icon={<FiUser aria-hidden />}
-            title="Aun no hay barberos"
-            description="Agrega un barbero activo para habilitar reservas."
-          />
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {barbers.map((barber) => {
-              const draft = drafts[barber.id] ?? barberToForm(barber);
-              const busy = savingId === barber.id || savingId === `delete:${barber.id}`;
-              const titleId = `barber-${barber.id}-title`;
-
-              return (
-                <article
-                  key={barber.id}
-                  aria-labelledby={titleId}
-                  className="rounded-3xl border border-stone-200/80 bg-white p-5 shadow-[0_22px_40px_-32px_rgba(23,23,23,0.35)] transition hover:shadow-[0_30px_50px_-32px_rgba(23,23,23,0.4)]"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex min-w-0 items-start gap-3">
-                      <InitialsAvatar
-                        name={barber.name}
-                        decorative
-                        className="h-12 w-12 text-base"
-                      />
-                      <div className="min-w-0">
-                        <h2
-                          id={titleId}
-                          className="font-display text-xl font-bold text-neutral-950"
-                        >
-                          {barber.name}
-                        </h2>
-                        <p className="mt-1 text-sm font-bold text-brand-dark">
-                          {barber.specialties.slice(0, 2).join(" - ") || "Barbero"}
-                        </p>
-                      </div>
-                    </div>
-                    <StatusBadge tone={barber.isActive ? "success" : "neutral"}>
-                      {barber.isActive ? "Activo" : "Inactivo"}
-                    </StatusBadge>
-                  </div>
-
-                  <p className="mt-4 text-sm leading-6 text-neutral-600">
-                    {barber.bio || "Bio pendiente."}
-                  </p>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {barber.specialties.length > 0 ? (
-                      barber.specialties.map((specialty) => (
-                        <span
-                          key={specialty}
-                          className="rounded-full bg-cream px-3 py-1 text-xs font-bold text-neutral-600"
-                        >
-                          {specialty}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="rounded-full bg-neutral-100 px-3 py-1 text-xs font-bold text-neutral-500">
-                        Sin especialidades
-                      </span>
-                    )}
-                  </div>
-
-                  <details className="mt-5 border-t border-stone-200 pt-5">
-                    <summary className="cursor-pointer rounded-xl px-1 py-2 text-sm font-black text-neutral-950 outline-none transition hover:text-brand-dark focus-visible:ring-2 focus-visible:ring-brand">
-                      Editar datos
-                    </summary>
-                    <form
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        updateBarber(barber.id);
-                      }}
-                      className="mt-3 grid gap-3"
-                    >
-                      <label className="grid gap-2 text-sm font-black text-neutral-950">
-                        Nombre
-                        <input
-                          className="input"
-                          required
-                          value={draft.name}
-                          onChange={(event) => setDraft(barber.id, { name: event.target.value })}
-                        />
-                      </label>
-                      <label className="grid gap-2 text-sm font-black text-neutral-950">
-                        Especialidades
-                        <input
-                          className="input"
-                          value={draft.specialties}
-                          onChange={(event) =>
-                            setDraft(barber.id, { specialties: event.target.value })
-                          }
-                        />
-                      </label>
-                      <label className="grid gap-2 text-sm font-black text-neutral-950">
-                        Bio
-                        <textarea
-                          className="input min-h-20"
-                          value={draft.bio}
-                          onChange={(event) => setDraft(barber.id, { bio: event.target.value })}
-                        />
-                      </label>
-                      <label className="flex items-center gap-3 text-sm font-black text-neutral-950">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 accent-[var(--color-brand)]"
-                          checked={draft.isActive}
-                          onChange={(event) =>
-                            setDraft(barber.id, { isActive: event.target.checked })
-                          }
-                        />
-                        Disponible para reservas
-                      </label>
-                      <div className="flex flex-wrap gap-3">
-                        <button type="submit" className="btn-primary" disabled={busy}>
-                          {savingId === barber.id ? "Guardando..." : "Guardar cambios"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-outline"
-                          disabled={busy}
-                          onClick={() => updateBarber(barber.id, { isActive: !barber.isActive })}
-                        >
-                          <FiScissors aria-hidden />
-                          {barber.isActive ? "Desactivar" : "Activar"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-outline border-red-200 text-red-700 hover:border-red-300 hover:text-red-800"
-                          disabled={busy}
-                          onClick={() => setDeleteTarget(barber)}
-                        >
-                          <FiTrash2 aria-hidden />
-                          {savingId === `delete:${barber.id}` ? "Eliminando..." : "Eliminar"}
-                        </button>
-                      </div>
-                    </form>
-                  </details>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </SectionCard>
-
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Eliminar barbero"
-        description={
-          <>
-            <p>
-              Se intentara eliminar a <b>{deleteTarget?.name}</b>. Esto solo funcionara si no
-              tiene citas registradas.
-            </p>
-            <p className="mt-2">
-              Si ya tiene historial de citas, desactívalo para que deje de aparecer en reservas
-              sin perder información operativa.
-            </p>
-          </>
-        }
-        confirmLabel="Eliminar barbero"
-        pendingLabel="Eliminando..."
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return;
-          await deleteBarber(deleteTarget);
-        }}
-      />
+  return <form onSubmit={submit} className="space-y-4">
+    <AdminError error={error} />
+    <div className="grid gap-3 sm:grid-cols-2">
+      <AdminField label="Nombre"><input className="input mt-1" required minLength={2} maxLength={100} value={form.name}
+        onChange={(event) => setForm({ ...form, name: event.target.value })} /></AdminField>
+      <AdminField label="Especialidades (separadas por comas)"><input className="input mt-1" maxLength={600} value={form.specialties}
+        onChange={(event) => setForm({ ...form, specialties: event.target.value })} /></AdminField>
     </div>
-  );
+    <AdminField label="Descripción"><textarea className="input mt-1" maxLength={500} value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} /></AdminField>
+    <AdminField label="Orden de aparición"><input className="input mt-1" type="number" min={0} max={10000} required
+      value={form.displayOrder} onChange={(event) => setForm({ ...form, displayOrder: event.target.valueAsNumber })} /></AdminField>
+    <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Mostrar perfil público</label>
+    <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.isBookable} onChange={(event) => setForm({ ...form, isBookable: event.target.checked })} /> Aceptar reservaciones en línea</label>
+    <fieldset className="space-y-2 rounded-sm border border-border p-3">
+      <legend className="px-1 text-sm font-semibold">Servicios asignados</legend>
+      <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.serviceIds === null} disabled={!services}
+        onChange={(event) => setForm({ ...form, serviceIds: event.target.checked ? null : [] })} /> Todos los servicios</label>
+      {form.serviceIds !== null && services?.map(({ id, name }) => <label className="flex gap-2 text-sm" key={id}>
+        <input type="checkbox" checked={form.serviceIds?.includes(id) ?? false} onChange={(event) => setForm((current) => ({
+          ...current, serviceIds: event.target.checked ? [...(current.serviceIds ?? []), id] : (current.serviceIds ?? []).filter((selected) => selected !== id),
+        }))} /> {name}
+      </label>)}
+    </fieldset>
+    {barber?.isDemo && <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.approveDemo}
+      onChange={(event) => setForm({ ...form, approveDemo: event.target.checked })} /> Confirmo que este perfil corresponde a personal de la barbería.</label>}
+    <div className="flex flex-wrap items-center gap-3">
+      <BarberAvatar name={form.name} imageUrl={remove ? null : preview || barber?.imageUrl} className="h-20 w-20" />
+      <AdminField label="Foto de perfil"><input className="block max-w-full text-sm" type="file" accept="image/jpeg,image/png,image/webp"
+        onChange={(event) => { const selected = event.target.files?.[0]; setFile(selected); setPreview(selected ? URL.createObjectURL(selected) : ""); setRemove(false); }} /></AdminField>
+      {barber?.imageUrl && !remove && <button type="button" className="btn-outline" onClick={() => {
+        if (window.confirm("¿Quitar la foto actual al guardar el perfil?")) { setRemove(true); setFile(undefined); setPreview(""); }
+      }}>Quitar foto</button>}
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button className="btn-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar perfil"}</button>
+      {barber && <button type="button" className="btn-outline text-danger" disabled={busy} onClick={removeBarber}>Eliminar perfil</button>}
+    </div>
+  </form>;
 }
-
-export default AdminBarbersClient;

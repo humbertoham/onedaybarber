@@ -1,214 +1,50 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { ALL_HOURS, DEFAULT_WEEK, bookingWindow, hourSchema, instant, shiftMonth, slotState, storedRange, weekSchema } from "./scheduling";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {},
-}));
+const baseline = {
+  date: "2026-12-07", range: { start: "11:00", end: "12:00" }, business: DEFAULT_WEEK,
+  barber: null, blocks: [], reservations: [], active: true, bookingDays: 30,
+  now: new Date("2026-12-07T15:00:00Z"),
+};
 
-import {
-  BLOCKING_APPOINTMENT_STATUSES,
-  SchedulingConflictError,
-  assertSlotIsAvailable,
-  doTimeRangesOverlap,
-  findOverlappingActiveAppointment,
-  findOverlappingBlockedSlot,
-  getAppointmentDateTimeRange,
-} from "./scheduling";
-
-describe("doTimeRangesOverlap", () => {
-  it("treats touching ranges as non-overlapping", () => {
-    expect(doTimeRangesOverlap("10:00", "10:45", "10:45", "11:30")).toBe(false);
-    expect(doTimeRangesOverlap("11:30", "12:00", "11:00", "11:30")).toBe(false);
+describe("hourly scheduling", () => {
+  it("derives calendar months and the booking window from the business date", () => {
+    expect(shiftMonth("2026-12", 1)).toBe("2027-01");
+    expect(shiftMonth("2027-01", -1)).toBe("2026-12");
+    expect(bookingWindow(4, new Date("2027-01-01T04:00:00Z"))).toEqual({ today: "2026-12-31", lastDate: "2027-01-04" });
   });
 
-  it("detects partial overlaps in either direction", () => {
-    expect(doTimeRangesOverlap("10:00", "10:45", "10:30", "11:15")).toBe(true);
-    expect(doTimeRangesOverlap("10:30", "11:15", "10:00", "10:45")).toBe(true);
-    expect(doTimeRangesOverlap("10:00", "11:00", "10:30", "10:45")).toBe(true);
-    expect(doTimeRangesOverlap("10:30", "10:45", "10:00", "11:00")).toBe(true);
+  it("uses full hours and translates local time to UTC", () => {
+    expect(ALL_HOURS).toHaveLength(24);
+    expect(ALL_HOURS.at(-1)).toEqual({ start: "23:00", end: "24:00" });
+    expect(instant("2026-12-07", "11:00").toISOString()).toBe("2026-12-07T17:00:00.000Z");
+    expect(instant("2026-12-07", "24:00").toISOString()).toBe("2026-12-08T06:00:00.000Z");
+    expect(hourSchema.safeParse("11:30").success).toBe(false);
+    expect(instant("2026-06-15", "00:00").toISOString()).toBe("2026-06-15T06:00:00.000Z");
   });
 
-  it("rejects malformed time strings", () => {
-    expect(() => doTimeRangesOverlap("10:00", "10:60", "10:00", "10:30")).toThrow();
-    expect(() => doTimeRangesOverlap("10:00", "25:00", "10:00", "10:30")).toThrow();
-  });
-});
-
-describe("getAppointmentDateTimeRange", () => {
-  it("builds UTC instants for a valid input", () => {
-    const range = getAppointmentDateTimeRange({
-      date: "2026-05-11",
-      startTime: "10:00",
-      endTime: "10:45",
-    });
-    expect(range.startDateTime.toISOString()).toBe("2026-05-11T10:00:00.000Z");
-    expect(range.endDateTime.toISOString()).toBe("2026-05-11T10:45:00.000Z");
-  });
-
-  it("rejects malformed input", () => {
-    expect(() =>
-      getAppointmentDateTimeRange({
-        date: "11-05-2026",
-        startTime: "10:00",
-        endTime: "10:45",
-      })
-    ).toThrow();
-    expect(() =>
-      getAppointmentDateTimeRange({
-        date: "2026-05-11",
-        startTime: "10:00",
-        endTime: "10:00",
-      })
-    ).toThrow();
-  });
-});
-
-describe("BLOCKING_APPOINTMENT_STATUSES", () => {
-  it("blocks the slot for PENDING / PENDING_PAYMENT / CONFIRMED only", () => {
-    expect([...BLOCKING_APPOINTMENT_STATUSES]).toEqual([
-      "PENDING",
-      "PENDING_PAYMENT",
-      "CONFIRMED",
-    ]);
-    expect(BLOCKING_APPOINTMENT_STATUSES).not.toContain("CANCELLED");
-    expect(BLOCKING_APPOINTMENT_STATUSES).not.toContain("NO_SHOW");
-    expect(BLOCKING_APPOINTMENT_STATUSES).not.toContain("COMPLETED");
-  });
-});
-
-describe("findOverlappingActiveAppointment", () => {
-  afterEach(() => vi.clearAllMocks());
-
-  function makeDb(returnValue: unknown) {
-    const findFirst = vi.fn().mockResolvedValue(returnValue);
-    const db = { appointment: { findFirst } } as never;
-    return { db, findFirst };
-  }
-
-  const baseParams = {
-    barberId: "barber_1",
-    appointmentDate: new Date("2026-05-11T00:00:00.000Z"),
-    startTime: "10:00",
-    endTime: "10:45",
-  };
-
-  it("queries with the expected scoped where clause", async () => {
-    const { db, findFirst } = makeDb(null);
-    await findOverlappingActiveAppointment(db, baseParams);
-    expect(findFirst).toHaveBeenCalledWith({
-      where: {
-        barberId: "barber_1",
-        appointmentDate: baseParams.appointmentDate,
-        status: { in: ["PENDING", "PENDING_PAYMENT", "CONFIRMED"] },
-        AND: [
-          { startTime: { lt: "10:45" } },
-          { endTime: { gt: "10:00" } },
-        ],
-      },
-      select: { id: true, startTime: true, endTime: true },
-    });
+  it.each([
+    ["working", {}, "available"],
+    ["inactive barber", { active: false }, "unavailable"],
+    ["past", { now: new Date("2026-12-07T17:00:00Z") }, "unavailable"],
+    ["outside window", { date: "2027-02-01" }, "unavailable"],
+    ["outside working hours", { range: { start: "10:00", end: "11:00" } }, "unavailable"],
+    ["break overlaps the hour", { barber: [{ day: 1, start: "11:00", end: "11:30" }, { day: 1, start: "12:00", end: "20:00" }] }, "unavailable"],
+    ["touching shifts cover the hour", { barber: [{ day: 1, start: "11:00", end: "11:30" }, { day: 1, start: "11:30", end: "20:00" }] }, "available"],
+    ["exception closes the date", { exception: [] }, "unavailable"],
+    ["exception opens the date", { barber: [], exception: [{ start: "11:00", end: "12:00" }] }, "available"],
+    ["admin block", { blocks: [{ start: "11:30", end: "12:00" }] }, "blocked"],
+    ["legacy overlap", { reservations: [{ start: "10:45", end: "11:15" }] }, "occupied"],
+    ["boundary touches without overlap", { reservations: [{ start: "10:45", end: "11:00" }] }, "available"],
+  ] as const)("%s", (_name, overrides, result) => {
+    expect(slotState({ ...baseline, ...structuredClone(overrides) } as Parameters<typeof slotState>[0])).toBe(result);
   });
 
-  it("supports ignoring a specific appointment id", async () => {
-    const { db, findFirst } = makeDb(null);
-    await findOverlappingActiveAppointment(db, {
-      ...baseParams,
-      ignoreAppointmentId: "apt_existing",
-    });
-    expect(findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: { not: "apt_existing" },
-        }),
-      })
-    );
-  });
-
-  it("returns the first overlap found", async () => {
-    const { db } = makeDb({ id: "apt_1", startTime: "10:30", endTime: "11:15" });
-    await expect(findOverlappingActiveAppointment(db, baseParams)).resolves.toEqual({
-      id: "apt_1",
-      startTime: "10:30",
-      endTime: "11:15",
-    });
-  });
-});
-
-describe("findOverlappingBlockedSlot", () => {
-  afterEach(() => vi.clearAllMocks());
-
-  it("queries blockedSlot with date and range filters", async () => {
-    const findFirst = vi.fn().mockResolvedValue(null);
-    const db = { blockedSlot: { findFirst } } as never;
-    await findOverlappingBlockedSlot(db, {
-      barberId: "barber_1",
-      appointmentDate: new Date("2026-05-11T00:00:00.000Z"),
-      startTime: "11:00",
-      endTime: "12:00",
-      ignoreBlockedSlotId: "blk_1",
-    });
-    expect(findFirst).toHaveBeenCalledWith({
-      where: {
-        barberId: "barber_1",
-        blockDate: new Date("2026-05-11T00:00:00.000Z"),
-        id: { not: "blk_1" },
-        AND: [
-          { startTime: { lt: "12:00" } },
-          { endTime: { gt: "11:00" } },
-        ],
-      },
-      select: { id: true, startTime: true, endTime: true },
-    });
-  });
-});
-
-describe("assertSlotIsAvailable", () => {
-  afterEach(() => vi.clearAllMocks());
-
-  const params = {
-    barberId: "barber_1",
-    appointmentDate: new Date("2026-05-11T00:00:00.000Z"),
-    startTime: "10:00",
-    endTime: "10:45",
-  };
-
-  it("resolves when no overlap exists", async () => {
-    const db = {
-      appointment: { findFirst: vi.fn().mockResolvedValue(null) },
-      blockedSlot: { findFirst: vi.fn().mockResolvedValue(null) },
-    } as never;
-    await expect(assertSlotIsAvailable(db, params)).resolves.toBeUndefined();
-  });
-
-  it("throws OVERLAPPING_APPOINTMENT first when both conflicts exist", async () => {
-    const db = {
-      appointment: {
-        findFirst: vi
-          .fn()
-          .mockResolvedValue({ id: "apt_1", startTime: "10:30", endTime: "11:15" }),
-      },
-      blockedSlot: {
-        findFirst: vi.fn().mockResolvedValue({ id: "blk_1", startTime: "10:00", endTime: "10:45" }),
-      },
-    } as never;
-    await expect(assertSlotIsAvailable(db, params)).rejects.toBeInstanceOf(
-      SchedulingConflictError
-    );
-    await expect(assertSlotIsAvailable(db, params)).rejects.toMatchObject({
-      kind: "OVERLAPPING_APPOINTMENT",
-      conflictId: "apt_1",
-    });
-  });
-
-  it("throws OVERLAPPING_BLOCKED_SLOT when only a block conflicts", async () => {
-    const db = {
-      appointment: { findFirst: vi.fn().mockResolvedValue(null) },
-      blockedSlot: {
-        findFirst: vi.fn().mockResolvedValue({ id: "blk_2", startTime: "10:00", endTime: "10:45" }),
-      },
-    } as never;
-    await expect(assertSlotIsAvailable(db, params)).rejects.toMatchObject({
-      kind: "OVERLAPPING_BLOCKED_SLOT",
-      conflictId: "blk_2",
-    });
+  it("rejects inverted and overlapping intervals; treats malformed legacy rows conservatively", () => {
+    expect(weekSchema.safeParse([{ day: 1, start: "17:00", end: "15:00" }]).success).toBe(false);
+    expect(weekSchema.safeParse([
+      { day: 1, start: "11:00", end: "15:00" }, { day: 1, start: "14:00", end: "16:00" },
+    ]).success).toBe(false);
+    expect(storedRange({ startTime: "29:00", endTime: "30:00" })).toEqual({ start: "00:00", end: "24:00" });
   });
 });

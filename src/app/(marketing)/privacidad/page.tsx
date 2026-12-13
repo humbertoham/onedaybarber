@@ -1,21 +1,18 @@
 import Link from "next/link";
 import { CONTACT } from "@/lib/constants";
+import { publicMetadata } from "@/lib/site";
 
-export const metadata = {
-  title: "Aviso de Privacidad | ONE DAY Barbería",
-  description:
-    "Conoce cómo ONE DAY Barbería usa datos personales para reservas, pagos y atención al cliente.",
-};
+export const metadata = publicMetadata("/privacidad", "Aviso de privacidad", "Conoce cómo ONE DAY Barbería usa datos personales para reservas, pagos y atención al cliente.");
 
-const UPDATED_AT = "8 de mayo de 2026";
+const UPDATED_AT = "5 de diciembre de 2026";
 
 const sections = [
   {
     title: "Datos que recopilamos",
     items: [
-      "Nombre completo, teléfono y correo electrónico opcional.",
+      "Nombre completo y teléfono.",
       "Servicio, barbero, fecha, horario y notas de la cita.",
-      "Estado de pago, historial de citas, cancelaciones y no-show.",
+      "Estado de pago, historial de citas, cancelaciones e inasistencias.",
       "Tokens seguros de cancelación, almacenados como hash para validar enlaces.",
     ],
   },
@@ -25,14 +22,13 @@ const sections = [
       "Gestionar reservas y confirmar disponibilidad.",
       "Dar seguimiento a pagos, cambios o cancelaciones.",
       "Contactarte por temas relacionados con tu cita.",
-      "Aplicar reglas internas de no-show de forma justa y revisable.",
+      "Registrar inasistencias.",
     ],
   },
   {
     title: "Pagos",
     items: [
-      "Los pagos en línea se procesan por Mercado Pago.",
-      "ONE DAY no almacena datos completos de tarjeta.",
+      "El pago se realiza en efectivo en la barbería.",
       "Guardamos estados de pago y referencias necesarias para conciliar citas.",
     ],
   },
@@ -48,33 +44,31 @@ const sections = [
 
 export default function PrivacidadPage() {
   return (
-    <section className="section bg-white">
+    <section className="section">
       <div className="container-app">
         <div className="max-w-3xl">
-          <p className="text-xs font-black uppercase text-brand-dark">Privacidad</p>
-          <h1 className="mt-3 text-4xl font-black text-neutral-950">
-            Aviso de Privacidad
+          <h1 className="page-title">
+            Aviso de privacidad
           </h1>
-          <p className="mt-3 text-sm text-neutral-500">
+          <p className="mt-3 text-sm text-muted">
             Última actualización: {UPDATED_AT}
           </p>
-          <p className="mt-5 leading-7 text-neutral-600">
+          <p className="mt-5 leading-7 text-muted">
             Este aviso explica de forma simple cómo usamos la información que
-            compartes al reservar en ONE DAY Barbería. Debe validarse legalmente
-            antes de producción.
+            compartes al reservar en ONE DAY Barbería. Conserva en privado el enlace para gestionar tu cita.
           </p>
         </div>
 
-        <div className="mt-10 grid gap-4">
+        <div className="mt-9 max-w-3xl divide-y divide-border border-y border-border">
           {sections.map((section) => (
             <article
               key={section.title}
-              className="rounded-2xl border border-stone-200 bg-cream p-6"
+              className="py-5"
             >
-              <h2 className="text-xl font-black text-neutral-950">
+              <h2 className="text-xl font-semibold">
                 {section.title}
               </h2>
-              <ul className="mt-4 grid gap-2 text-neutral-600">
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-muted">
                 {section.items.map((item) => (
                   <li key={item} className="leading-7">
                     {item}
@@ -85,9 +79,9 @@ export default function PrivacidadPage() {
           ))}
         </div>
 
-        <div className="mt-10 rounded-2xl border border-stone-200 bg-white p-6">
-          <h2 className="text-xl font-black text-neutral-950">Derechos y contacto</h2>
-          <p className="mt-3 leading-7 text-neutral-600">
+        <div className="mt-7 max-w-3xl">
+          <h2 className="text-xl font-semibold">Derechos y contacto</h2>
+          <p className="mt-3 leading-7 text-muted">
             Para solicitudes relacionadas con tus datos, escribe a{" "}
             <a href={`mailto:${CONTACT.email}`} className="font-bold underline">
               {CONTACT.email}
@@ -99,8 +93,6 @@ export default function PrivacidadPage() {
             .
           </p>
         </div>
-
-        {/* TODO Phase 6: legal review before production launch. */}
       </div>
     </section>
   );

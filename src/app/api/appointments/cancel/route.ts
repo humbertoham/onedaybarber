@@ -1,43 +1,17 @@
-import { NextResponse } from "next/server";
-import { enforceRateLimit } from "@/lib/api-security";
-import { cancelAppointmentByToken } from "@/lib/appointment-cancellation";
-import { barbershopErrorResponse } from "@/lib/barbershop-api";
-import { getClientIp } from "@/lib/rate-limit";
-
-export const runtime = "nodejs";
+import { rejectedOrigin } from "@/lib/request-origin";
+import { z } from "zod";
+import { cancelAppointment, tokenSchema } from "@/lib/appointment-cancellation";
+import { json, barbershopErrorResponse } from "@/lib/barbershop-api";
+import { consumeRateLimit, getClientIp, rateLimited } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
   try {
-    const limited = await enforceRateLimit(
-      req,
-      `appointment-cancel:${getClientIp(req)}`,
-      { limit: 10, windowMs: 15 * 60 * 1000 },
-      {
-        entityType: "AppointmentCancellation",
-        entityId: "customer-self-cancel",
-        metadata: { route: "/api/appointments/cancel" },
-      }
-    );
-    if (limited) return limited;
-
-    const body = (await req.json().catch(() => ({}))) as {
-      token?: string;
-      reason?: string | null;
-    };
-
-    const token = typeof body.token === "string" ? body.token.trim() : "";
-    const reason =
-      typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
-
-    if (!token || token.length > 256) {
-      return NextResponse.json(
-        { error: "INVALID_CANCELLATION_TOKEN" },
-        { status: 400 }
-      );
-    }
-
-    const item = await cancelAppointmentByToken(token, reason);
-    return NextResponse.json({ item });
+    if (rejectedOrigin(req)) return json({ error: "FORBIDDEN" }, 403);
+    const { token } = z.object({ token: tokenSchema }).parse(await req.json());
+    const limit = await consumeRateLimit("cancel:" + getClientIp(req), { limit: 30, windowMs: 600_000 });
+    if (limit.limited) return rateLimited(limit.retryAfter);
+    await cancelAppointment(token);
+    return json({ ok: true });
   } catch (error) {
     return barbershopErrorResponse(error);
   }

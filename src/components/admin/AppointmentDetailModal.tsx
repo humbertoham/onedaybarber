@@ -1,274 +1,158 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import {
-  FiCalendar,
-  FiClock,
-  FiCreditCard,
-  FiDollarSign,
-  FiInfo,
-  FiLink,
-  FiMail,
-  FiPhone,
-  FiScissors,
-  FiUser,
-} from "react-icons/fi";
-import type { AdminAuditLog, Appointment, AppointmentStatus } from "@/lib/types";
-import { formatMXNFromCents } from "@/lib/utils";
-import AdminWhatsAppActions from "@/components/admin/AdminWhatsAppActions";
+import { useCallback, useRef, useState } from "react";
 import Modal from "@/components/ui/Modal";
-import StatusBadge, { type StatusTone } from "@/components/ui/StatusBadge";
+import { ApiError, sendJson } from "@/lib/client-api";
+import { useApi } from "@/lib/use-api";
+import type { Appointment, Barber, Service, TimeSlot } from "@/lib/types";
+import { dateLabel, paymentLabels, statusLabels } from "@/lib/display";
+import { instant } from "@/lib/scheduling";
+import { formatMXNFromCents, getTodayInputValue } from "@/lib/utils";
+import { AdminError, AdminField } from "./AdminFeedback";
+import { acceptsService } from "@/lib/booking-publication";
 
-type AppointmentDetailModalProps = {
-  appointment: Appointment | null;
-  onClose: () => void;
-  onStatusChange?: (appointment: Appointment, status: AppointmentStatus) => Promise<void> | void;
-  statusOptions?: AppointmentStatus[];
+export type Editor = { item: Appointment } | { date: string; barberId: string; time: string };
+
+const actions = {
+  confirm: "Confirmar cita", cancel: "Cancelar cita", complete: "Marcar completada", noShow: "Marcar inasistencia", pay: "Registrar pago en efectivo",
 };
 
-const statusLabels: Record<AppointmentStatus, string> = {
-  PENDING: "Pendiente",
-  PENDING_PAYMENT: "Pago pendiente",
-  CONFIRMED: "Confirmada",
-  COMPLETED: "Completada",
-  CANCELLED: "Cancelada",
-  NO_SHOW: "No-show",
-};
-
-const statusTone: Record<AppointmentStatus, StatusTone> = {
-  PENDING: "warning",
-  PENDING_PAYMENT: "info",
-  CONFIRMED: "success",
-  COMPLETED: "neutral",
-  CANCELLED: "danger",
-  NO_SHOW: "danger",
-};
-
-function humanizeAction(action: string) {
-  return action.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function MetaRow({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: typeof FiCalendar;
-  label: string;
-  value: string;
+export default function AppointmentDetailModal({ editor, barbers, services, onClose, onSaved }: {
+  editor: Editor; barbers: Barber[]; services: Service[];
+  onClose: () => void; onSaved: (message: string) => void;
 }) {
-  return (
-    <div className="flex items-start gap-3 rounded-xl border border-stone-100 bg-white p-3">
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-cream text-brand-dark">
-        <Icon aria-hidden />
-      </span>
-      <div className="min-w-0">
-        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-neutral-500">
-          {label}
-        </p>
-        <p className="mt-0.5 break-words text-sm font-semibold text-neutral-900">
-          {value}
-        </p>
-      </div>
-    </div>
+  const row = "item" in editor ? editor.item : undefined;
+  const [mode, setMode] = useState<"details" | "reschedule" | "create">(row ? "details" : "create");
+  const [customer, setCustomer] = useState(row?.customer ?? { fullName: "", phone: "" });
+  const [date, setDate] = useState("date" in editor ? editor.date : editor.item.date);
+  const [barberId, setBarberId] = useState("barberId" in editor ? editor.barberId : editor.item.barber.id);
+  const [serviceId, setServiceId] = useState(() => {
+    const initialBarber = barbers.find(({ id }) => id === barberId);
+    return row?.service.id ?? services.find((item) => item.isActive && (!initialBarber || acceptsService(initialBarber, item.id)))?.id ?? "";
+  });
+  const [time, setTime] = useState("time" in editor ? editor.time : editor.item.startTime);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [managementUrl, setManagementUrl] = useState("");
+  const [revision, refresh] = useState(0);
+  const inFlight = useRef(false);
+  const requestKey = useRef<string | null>(null);
+  const close = useCallback(() => { if (!inFlight.current) onClose(); }, [onClose]);
+  const query = new URLSearchParams({ barberId, serviceId, date, ...(row ? { ignoreId: row.id } : {}) });
+  const slots = useApi<{ items: TimeSlot[] }>(
+    mode !== "details" && barberId && serviceId && date ? "/api/admin/appointments/availability?" + query : null, revision,
   );
-}
 
-export function AppointmentDetailModal({
-  appointment,
-  onClose,
-  onStatusChange,
-  statusOptions = [],
-}: AppointmentDetailModalProps) {
-  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
-  const [loadingAudit, setLoadingAudit] = useState(false);
-
-  useEffect(() => {
-    if (!appointment) return;
-    const currentAppointment = appointment;
-    let mounted = true;
-    async function loadAudit() {
-      setLoadingAudit(true);
-      const query = new URLSearchParams({
-        entityType: "Appointment",
-        entityId: currentAppointment.id,
-        limit: "8",
-      });
-      const res = await fetch(`/api/admin/audit-logs?${query.toString()}`, {
-        cache: "no-store",
-      });
-      const data = (await res.json().catch(() => ({ items: [] }))) as {
-        items?: AdminAuditLog[];
-      };
-      if (mounted) {
-        setAuditLogs(data.items ?? []);
-        setLoadingAudit(false);
+  async function save(input: unknown, message: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await sendJson(row ? "/api/admin/appointments/" + row.id : "/api/admin/appointments", row ? "PATCH" : "POST", input);
+      onSaved(message);
+    } catch (failure) {
+      setError(failure);
+      if (failure instanceof ApiError && failure.code === "SLOT_UNAVAILABLE") {
+        setTime("");
+        refresh((value) => value + 1);
       }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
-    loadAudit();
-    return () => {
-      mounted = false;
-    };
-  }, [appointment]);
+  }
 
-  if (!appointment) return null;
+  async function generateLink(id: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = await sendJson<{ url: string }>("/api/admin/appointments/" + id + "/cancellation-link", "POST", {});
+      setManagementUrl(result.url);
+    } catch (failure) { setError(failure); }
+    finally { inFlight.current = false; setBusy(false); }
+  }
 
-  const pendingPenalty =
-    appointment.penalties?.[0] ?? appointment.customer.penalties?.[0];
+  const confirmed = row?.status === "CONFIRMED";
+  const pending = row?.status === "PENDING" || row?.status === "PENDING_PAYMENT";
+  const paid = row?.paymentStatus === "PAID";
+  const today = getTodayInputValue();
+  const started = row ? instant(row.date, row.startTime) <= new Date() : false;
+  const actionNames: Array<keyof typeof actions> = [
+    ...(row?.status === "PENDING" && row.paymentMethod === "CASH" ? ["confirm" as const] : []),
+    ...((confirmed || pending) && !paid ? ["cancel" as const] : []),
+    ...(confirmed && started ? (paid ? ["complete" as const] : ["complete" as const, "noShow" as const]) : []),
+    ...((confirmed || row?.status === "COMPLETED") && row.paymentMethod === "CASH" && row.paymentStatus === "UNPAID" ? ["pay" as const] : []),
+  ];
 
-  return (
-    <Modal
-      open={Boolean(appointment)}
-      title="Detalle de cita"
-      description={`${appointment.appointmentDate.slice(0, 10)} · ${appointment.startTime}–${appointment.endTime}`}
-      onClose={onClose}
-      className="sm:max-w-3xl"
-    >
-      <div className="grid gap-5 lg:grid-cols-[1fr_18rem]">
-        <div className="space-y-4">
-          <section className="overflow-hidden rounded-2xl border border-stone-200 bg-gradient-to-br from-brand-soft/50 via-white to-white p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-brand-dark">
-                  Cliente
-                </p>
-                <h3 className="mt-1.5 font-display text-xl font-bold text-neutral-950">
-                  {appointment.customer.fullName}
-                </h3>
-                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-neutral-700">
-                  <span className="inline-flex items-center gap-1.5">
-                    <FiPhone aria-hidden className="text-neutral-400" />
-                    {appointment.customer.phone}
-                  </span>
-                  {appointment.customer.email && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <FiMail aria-hidden className="text-neutral-400" />
-                      {appointment.customer.email}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <StatusBadge tone={statusTone[appointment.status]}>
-                {statusLabels[appointment.status]}
-              </StatusBadge>
-            </div>
-          </section>
-
-          <section className="grid gap-2 sm:grid-cols-2">
-            <MetaRow
-              icon={FiCalendar}
-              label="Fecha"
-              value={appointment.appointmentDate.slice(0, 10)}
-            />
-            <MetaRow
-              icon={FiClock}
-              label="Hora"
-              value={`${appointment.startTime}–${appointment.endTime}`}
-            />
-            <MetaRow
-              icon={FiScissors}
-              label="Servicio"
-              value={`${appointment.service.name} · ${appointment.service.durationMinutes} min`}
-            />
-            <MetaRow
-              icon={FiUser}
-              label="Barbero"
-              value={appointment.barber.name}
-            />
-            <MetaRow
-              icon={FiDollarSign}
-              label="Precio"
-              value={formatMXNFromCents(appointment.service.priceCents)}
-            />
-            <MetaRow
-              icon={FiCreditCard}
-              label="Pago"
-              value={`${appointment.paymentMethod === "CASH" ? "Efectivo" : "Mercado Pago"} · ${appointment.paymentStatus}`}
-            />
-            <MetaRow
-              icon={FiLink}
-              label="Cancelación"
-              value={appointment.hasCancellationToken ? "Enlace activo" : "Sin enlace activo"}
-            />
-            <MetaRow
-              icon={FiInfo}
-              label="Penalización"
-              value={pendingPenalty ? formatMXNFromCents(pendingPenalty.amountCents) : "Sin pendientes"}
-            />
-          </section>
-
-          {appointment.notes && (
-            <section className="rounded-2xl border border-stone-200 bg-cream/40 p-4">
-              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-neutral-500">
-                Notas
-              </p>
-              <p className="mt-2 text-sm leading-6 text-neutral-700">
-                {appointment.notes}
-              </p>
-            </section>
-          )}
-
-          <section className="rounded-2xl border border-stone-200 p-4">
-            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-neutral-500">
-              Historial / Auditoría
-            </p>
-            {loadingAudit ? (
-              <p className="mt-3 text-sm text-neutral-500">Cargando eventos…</p>
-            ) : auditLogs.length === 0 ? (
-              <p className="mt-3 text-sm text-neutral-500">Sin eventos recientes.</p>
-            ) : (
-              <ol className="relative mt-3 grid gap-3 border-l border-stone-200 pl-4">
-                {auditLogs.map((log) => (
-                  <li key={log.id} className="relative">
-                    <span
-                      aria-hidden
-                      className="absolute -left-[1.15rem] top-2 grid h-3 w-3 place-items-center rounded-full bg-brand"
-                    />
-                    <p className="text-sm font-bold text-neutral-950">
-                      {humanizeAction(log.action)}
-                    </p>
-                    <p className="mt-0.5 text-xs text-neutral-500">
-                      {new Date(log.createdAt).toLocaleString("es-MX")}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-        </div>
-
-        <aside className="space-y-4">
-          <section className="rounded-2xl border border-stone-200 bg-gradient-to-br from-emerald-50 via-white to-white p-4">
-            <p className="text-sm font-bold text-emerald-800">WhatsApp manual</p>
-            <p className="mt-1.5 text-xs leading-5 text-neutral-600">
-              Se abre WhatsApp con el mensaje listo. El envío siempre es manual.
-            </p>
-            <div className="mt-3">
-              <AdminWhatsAppActions appointment={appointment} compact />
-            </div>
-          </section>
-
-          {statusOptions.length > 0 && onStatusChange && (
-            <section className="rounded-2xl border border-stone-200 p-4">
-              <p className="text-sm font-bold text-neutral-950">Cambiar estado</p>
-              <div className="mt-3 grid gap-2">
-                {statusOptions.map((status) => (
-                  <button
-                    key={status}
-                    type="button"
-                    className="btn-outline min-h-0 rounded-xl px-3 py-2 text-xs"
-                    onClick={() => onStatusChange(appointment, status)}
-                  >
-                    {statusLabels[status]}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-        </aside>
-      </div>
-    </Modal>
-  );
+  return <Modal open title={row ? row.customer.fullName : "Nueva reservación"} onClose={close} closeDisabled={busy}>
+    {row && <dl className="mb-5 grid gap-2 rounded-sm bg-cream p-3 text-sm">
+      <div><dt className="font-bold">Referencia</dt><dd className="break-all">{row.id}</dd></div>
+      <div>{row.service.name} · {row.barber.name}</div>
+      <div>{dateLabel(row.date)} · {row.startTime}–{row.endTime}</div>
+      <div>{statusLabels[row.status]} · {paymentLabels[row.paymentStatus]} · {formatMXNFromCents(row.priceCents)} MXN</div>
+      {row.notes && <div className="break-words">{row.notes}</div>}
+      <div>Teléfono {row.customer.phone}</div>
+    </dl>}
+    <AdminError error={error ?? slots.error} />
+    <form className="mt-3 space-y-3" onSubmit={(event) => {
+      event.preventDefault();
+      if (mode === "details") void save({ action: "customer", customer }, "Datos actualizados.");
+      else if (mode === "reschedule") void save({ action: "reschedule", barberId, date, time }, "Cita reprogramada.");
+      else {
+        requestKey.current ??= crypto.randomUUID();
+        void save({ barberId, serviceId, date, time, customer, requestKey: requestKey.current }, "Reservación confirmada.");
+      }
+    }}>
+      {(mode === "create" || (mode === "details" && (confirmed || row?.status === "PENDING"))) && <>
+        <AdminField label="Nombre"><input className="input mt-1" required minLength={2} maxLength={100} value={customer.fullName}
+          onChange={(event) => setCustomer({ ...customer, fullName: event.target.value })} /></AdminField>
+        <AdminField label="Teléfono"><input className="input mt-1" required type="tel" value={customer.phone}
+          onChange={(event) => setCustomer({ ...customer, phone: event.target.value })} /></AdminField>
+      </>}
+      {mode !== "details" && <>
+        {mode === "create" && <AdminField label="Servicio"><select className="input mt-1" required value={serviceId}
+          onChange={(event) => {
+            const next = event.target.value;
+            setServiceId(next);
+            if (!barbers.some((barber) => barber.id === barberId && acceptsService(barber, next))) setBarberId("");
+            setTime("");
+          }}>
+          <option value="">Selecciona un servicio</option>{services.filter((item) => item.isActive).map((item) =>
+            <option key={item.id} value={item.id}>{item.name} · {formatMXNFromCents(item.priceCents)}</option>)}
+        </select></AdminField>}
+        <AdminField label="Barbero"><select className="input mt-1" required value={barberId}
+          onChange={(event) => { setBarberId(event.target.value); setTime(""); }}>
+          <option value="">Selecciona un barbero</option>{barbers.filter((item) => item.isActive && (!serviceId || acceptsService(item, serviceId))).map((item) =>
+            <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></AdminField>
+        <AdminField label="Fecha"><input className="input mt-1" type="date" min={today} required value={date}
+          onChange={(event) => { setDate(event.target.value); setTime(""); }} /></AdminField>
+        <AdminField label="Horario"><select className="input mt-1" required value={time} onChange={(event) => setTime(event.target.value)}>
+          <option value="">{slots.loading ? "Cargando horarios…" : "Selecciona un horario"}</option>
+          {slots.data?.items.map((slot) => <option key={slot.id} value={slot.value}>{slot.label}</option>)}
+        </select></AdminField>
+        {slots.data?.items.length === 0 && <p role="status" className="text-sm">No hay horarios disponibles para esa selección.</p>}
+      </>}
+      {mode !== "details" && <button className="btn-primary" disabled={busy || !slots.data?.items.some((slot) => slot.value === time)}>
+        {busy ? "Guardando…" : mode === "create" ? "Confirmar reservación" : "Guardar nuevo horario"}
+      </button>}
+      {mode === "details" && (confirmed || row?.status === "PENDING") &&
+        <button className="btn-outline" disabled={busy || (row.customer.fullName === customer.fullName && row.customer.phone === customer.phone)}>Guardar datos</button>}
+    </form>
+    {row && mode === "reschedule" && <button type="button" disabled={busy} onClick={() => setMode("details")} className="btn-outline mt-3">Volver al detalle</button>}
+    {row && confirmed && !started && mode === "details" && <div className="mt-4 space-y-2">
+      <button type="button" className="btn-outline" disabled={busy} onClick={() => void generateLink(row.id)}>Generar enlace para el cliente</button>
+      {managementUrl && <AdminField label="Enlace privado"><input className="input mt-1" readOnly value={managementUrl}
+        onFocus={(event) => event.currentTarget.select()} /></AdminField>}
+    </div>}
+    {row && mode === "details" && <div className="mt-5 flex flex-wrap gap-2 border-t border-border pt-4">
+      {confirmed && <button type="button" disabled={busy} onClick={() => setMode("reschedule")} className="btn-outline">Reprogramar</button>}
+      {actionNames.map((action) => <button key={action} type="button" className="btn-outline" disabled={busy} onClick={() => {
+        if (window.confirm(actions[action] + " ¿Confirmas el cambio?")) void save({ action }, actions[action] + ": cambio guardado.");
+      }}>{actions[action]}</button>)}
+    </div>}
+  </Modal>;
 }
-
-export default AppointmentDetailModal;

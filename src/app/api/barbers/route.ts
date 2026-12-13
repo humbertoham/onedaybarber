@@ -1,13 +1,9 @@
-import { NextResponse } from "next/server";
-import { getActiveBarbers } from "@/lib/barbershop";
-import { barbershopErrorResponse } from "@/lib/barbershop-api";
-
-export const runtime = "nodejs";
+import { getBarbers } from "@/lib/catalog";
+import { barbershopErrorResponse, json } from "@/lib/barbershop-api";
 
 export async function GET() {
   try {
-    const items = await getActiveBarbers();
-    return NextResponse.json({ items });
+    return json({ items: await getBarbers(true) });
   } catch (error) {
     return barbershopErrorResponse(error);
   }

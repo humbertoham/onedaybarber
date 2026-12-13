@@ -1,17 +1,8 @@
 import AdminAppointmentsClient from "@/components/admin/AdminAppointmentsClient";
 import AdminHeader from "@/components/admin/AdminHeader";
-import AdminPageFrame from "@/components/admin/AdminPageFrame";
+import { idSchema } from "@/lib/scheduling";
 
-export default function AdminCitasPage() {
-  return (
-    <AdminPageFrame>
-      <AdminHeader
-        title="Citas"
-        description="Revisa, filtra, crea y cambia el estado de las citas reales de la barbería."
-      />
-      <AdminAppointmentsClient />
-      {/* TODO Phase 6: add automated reminders only if the business approves
-          a provider, plus DB-level overlap protection. */}
-    </AdminPageFrame>
-  );
+export default async function Page({ searchParams }: { searchParams: Promise<{ cita?: string }> }) {
+  const id = idSchema.safeParse((await searchParams).cita);
+  return <><AdminHeader title="Reservaciones" /><AdminAppointmentsClient initialId={id.success ? id.data : undefined} /></>;
 }

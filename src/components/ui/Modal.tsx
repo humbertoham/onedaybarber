@@ -16,135 +16,49 @@ type ModalProps = {
   initialFocusRef?: RefObject<HTMLElement | null>;
 };
 
-const focusableSelector = [
-  "a[href]",
-  "button:not([disabled])",
-  "textarea:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
-].join(",");
-
-export function Modal({
-  open,
-  title,
-  description,
-  children,
-  onClose,
-  className,
-  footer,
-  closeDisabled = false,
-  initialFocusRef,
+export default function Modal({
+  open, title, description, children, onClose, className, footer, closeDisabled = false, initialFocusRef,
 }: ModalProps) {
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descriptionId = useId();
 
   useEffect(() => {
-    if (!open) return;
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !closeDisabled) {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-
-      const focusable = Array.from(
-        dialog.querySelectorAll<HTMLElement>(focusableSelector)
-      ).filter((element) => !element.hasAttribute("disabled"));
-
-      if (focusable.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-
-      if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", handleKey);
-    const previousActive = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    requestAnimationFrame(() => {
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const firstFocusable = dialog.querySelector<HTMLElement>(focusableSelector);
-      (initialFocusRef?.current ?? firstFocusable ?? dialog).focus();
-    });
+    const dialog = ref.current;
+    if (!open || !dialog) return;
+    const previous = document.activeElement;
+    dialog.showModal();
+    initialFocusRef?.current?.focus();
     return () => {
-      document.removeEventListener("keydown", handleKey);
-      document.body.style.overflow = previousOverflow;
-      previousActive?.focus?.();
+      dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, [closeDisabled, initialFocusRef, open, onClose]);
-
-  if (!open) return null;
+  }, [initialFocusRef, open]);
 
   return (
-    <div
-      className="fixed inset-0 z-50 grid place-items-end bg-neutral-950/55 p-0 backdrop-blur-sm animate-fade-in sm:place-items-center sm:p-4"
-      onMouseDown={(event) => {
-        if (!closeDisabled && event.target === event.currentTarget) onClose();
+    <dialog ref={ref} aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined}
+      className={cn("admin-dialog m-auto max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-xl overflow-hidden border border-border bg-white text-foreground", className)}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!closeDisabled) onClose();
       }}
-    >
-      <section
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={description ? descriptionId : undefined}
-        tabIndex={-1}
-        className={cn(
-          "flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-stone-200 bg-white shadow-[0_30px_70px_-20px_rgba(0,0,0,0.45)] animate-modal-in sm:max-w-lg sm:rounded-3xl",
-          className
-        )}
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-stone-100 bg-white/80 px-5 py-4 backdrop-blur sm:px-6">
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !closeDisabled) onClose();
+      }}>
+      <div className="flex max-h-[calc(100dvh-1rem)] flex-col">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
           <div className="min-w-0">
-            <h2 id={titleId} className="font-display text-lg font-bold text-neutral-950">
-              {title}
-            </h2>
-            {description && (
-              <p id={descriptionId} className="mt-1 text-sm leading-6 text-neutral-500">
-                {description}
-              </p>
-            )}
+            <h2 id={titleId} className="break-words text-xl font-bold">{title}</h2>
+            {description && <p id={descriptionId} className="mt-1 text-sm text-muted">{description}</p>}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={closeDisabled}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-950 disabled:cursor-not-allowed disabled:opacity-40"
-            aria-label="Cerrar"
-          >
-            <FiX aria-hidden />
+          <button type="button" onClick={onClose} disabled={closeDisabled}
+            className="grid size-11 shrink-0 place-items-center text-xl hover:bg-cream disabled:opacity-50" aria-label="Cerrar">
+            <FiX aria-hidden="true" />
           </button>
         </header>
-        <div className="admin-scroll flex-1 overflow-y-auto px-5 py-5 sm:px-6">
-          {children}
-        </div>
-        {footer && (
-          <footer className="border-t border-stone-100 bg-cream/40 px-5 py-4 sm:px-6">
-            {footer}
-          </footer>
-        )}
-      </section>
-    </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:px-6">{children}</div>
+        {footer && <footer className="shrink-0 border-t border-border bg-cream px-4 py-3 sm:px-6">{footer}</footer>}
+      </div>
+    </dialog>
   );
 }
-
-export default Modal;

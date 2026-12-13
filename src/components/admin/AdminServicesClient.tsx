@@ -1,358 +1,132 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
-import { FiAlertTriangle, FiCheckCircle, FiClock, FiDollarSign } from "react-icons/fi";
+import { useEffect, useState } from "react";
 import type { Service } from "@/lib/types";
-import { formatDuration, formatMXNFromCents } from "@/lib/utils";
-import EmptyState from "@/components/ui/EmptyState";
-import SectionCard from "@/components/ui/SectionCard";
-import StatusBadge from "@/components/ui/StatusBadge";
+import { useApi } from "@/lib/use-api";
+import ServicePhoto from "@/components/ui/ServicePhoto";
+import { requestJson, sendJson } from "@/lib/client-api";
+import { formatMXNFromCents } from "@/lib/utils";
+import { serviceCategories } from "@/lib/service-categories";
+import { AdminError, AdminField } from "./AdminFeedback";
 
-type ListResponse<T> = { items: T[] };
-
-type ServiceForm = {
-  name: string;
-  description: string;
-  durationMinutes: string;
-  priceMx: string;
-  isActive: boolean;
-};
-
-const initialForm: ServiceForm = {
-  name: "",
-  description: "",
-  durationMinutes: "45",
-  priceMx: "0",
-  isActive: true,
-};
-
-async function responseError(response: Response, fallback: string) {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string; message?: string }
-    | null;
-  return data?.message ?? data?.error ?? fallback;
-}
-
-function serviceToForm(service: Service): ServiceForm {
-  return {
-    name: service.name,
-    description: service.description ?? "",
-    durationMinutes: String(service.durationMinutes),
-    priceMx: String(service.priceCents / 100),
-    isActive: service.isActive,
-  };
-}
-
-function toPayload(form: ServiceForm) {
-  return {
-    name: form.name,
-    description: form.description,
-    durationMinutes: Number(form.durationMinutes),
-    priceCents: Math.round(Number(form.priceMx) * 100),
-    isActive: form.isActive,
-  };
-}
-
-export function AdminServicesClient() {
-  const [services, setServices] = useState<Service[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, ServiceForm>>({});
-  const [form, setForm] = useState<ServiceForm>(initialForm);
-  const [loading, setLoading] = useState(true);
-  const [savingId, setSavingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/admin/services", { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudieron cargar los servicios."));
-      }
-      const data = (await res.json()) as ListResponse<Service>;
-      setServices(data.items);
-      setDrafts(
-        Object.fromEntries(data.items.map((service) => [service.id, serviceToForm(service)]))
-      );
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Error al cargar servicios.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function createService(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSavingId("new");
-    setError(null);
-    setSuccess(null);
-    try {
-      const res = await fetch("/api/admin/services", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toPayload(form)),
-      });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudo crear el servicio."));
-      }
-      setSuccess("Servicio creado correctamente.");
-      setForm(initialForm);
-      await load();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Error al guardar.");
-    } finally {
-      setSavingId(null);
-    }
-  }
-
-  async function updateService(id: string, patch?: Partial<ServiceForm>) {
-    const draft = { ...drafts[id], ...patch };
-    setSavingId(id);
-    setError(null);
-    setSuccess(null);
-    try {
-      const res = await fetch(`/api/admin/services/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toPayload(draft)),
-      });
-      if (!res.ok) {
-        throw new Error(await responseError(res, "No se pudo actualizar el servicio."));
-      }
-      setSuccess("Servicio actualizado.");
-      await load();
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Error al guardar.");
-    } finally {
-      setSavingId(null);
-    }
-  }
-
-  function setDraft(id: string, patch: Partial<ServiceForm>) {
-    setDrafts((current) => ({
-      ...current,
-      [id]: { ...current[id], ...patch },
-    }));
-  }
-
-  return (
-    <div className="space-y-6">
-      {error && (
-        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
-          <FiAlertTriangle aria-hidden className="mt-0.5 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-      {success && (
-        <div role="status" className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold text-emerald-700">
-          <FiCheckCircle aria-hidden className="mt-0.5 shrink-0" />
-          <span>{success}</span>
-        </div>
-      )}
-
-      <SectionCard
-        kicker="Nuevo servicio"
-        title="Agregar servicio"
-        description="Define un servicio para que los clientes puedan reservarlo."
-      >
-      <form onSubmit={createService}>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-          <label className="grid gap-2 text-sm font-black text-neutral-950 xl:col-span-2">
-            Nombre
-            <input
-              className="input"
-              required
-              value={form.name}
-              onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
-              placeholder="Corte + barba"
-            />
-          </label>
-          <label className="grid gap-2 text-sm font-black text-neutral-950">
-            Duración (min)
-            <input
-              className="input"
-              type="number"
-              min="5"
-              step="5"
-              required
-              value={form.durationMinutes}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, durationMinutes: event.target.value }))
-              }
-            />
-          </label>
-          <label className="grid gap-2 text-sm font-black text-neutral-950">
-            Precio (MXN)
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="1"
-              required
-              value={form.priceMx}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, priceMx: event.target.value }))
-              }
-            />
-          </label>
-          <label className="flex items-end gap-3 text-sm font-black text-neutral-950">
-            <input
-              type="checkbox"
-              checked={form.isActive}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, isActive: event.target.checked }))
-              }
-            />
-            Disponible para reservas
-          </label>
-          <label className="grid gap-2 text-sm font-black text-neutral-950 md:col-span-2 xl:col-span-5">
-            Descripcion
-            <textarea
-              className="input min-h-24"
-              value={form.description}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, description: event.target.value }))
-              }
-              placeholder="Describe el servicio con claridad para el cliente."
-            />
-          </label>
-        </div>
-        <button className="btn-primary mt-5" disabled={savingId === "new"}>
-          {savingId === "new" ? "Guardando..." : "Crear servicio"}
-        </button>
-      </form>
-      </SectionCard>
-
-      {loading ? (
-        <div role="status" className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-neutral-500">
-          Cargando servicios…
-        </div>
-      ) : services.length === 0 ? (
-        <EmptyState
-          title="Aun no hay servicios"
-          description="Crea el primer servicio para empezar a recibir reservas."
-        />
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {services.map((service) => {
-            const draft = drafts[service.id] ?? serviceToForm(service);
-            return (
-              <article key={service.id} className="rounded-3xl border border-stone-200/80 bg-white p-5 shadow-[0_22px_40px_-32px_rgba(23,23,23,0.35)] transition hover:shadow-[0_30px_50px_-32px_rgba(23,23,23,0.4)]">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <h2 className="font-display text-xl font-bold text-neutral-950">{service.name}</h2>
-                    <p className="mt-2 text-sm leading-6 text-neutral-600">
-                      {service.description || "Sin descripción"}
-                    </p>
-                  </div>
-                  <StatusBadge tone={service.isActive ? "success" : "neutral"}>
-                    {service.isActive ? "Activo" : "Inactivo"}
-                  </StatusBadge>
-                </div>
-                <div className="mt-5 flex items-center justify-between gap-3 rounded-2xl border border-stone-100 bg-cream/40 px-4 py-3 text-sm">
-                  <span className="inline-flex items-center gap-2 font-bold text-neutral-700">
-                    <FiClock aria-hidden className="text-brand-dark" />
-                    {formatDuration(service.durationMinutes)}
-                  </span>
-                  <span className="inline-flex items-center gap-2 font-bold text-neutral-950">
-                    <FiDollarSign aria-hidden className="text-brand-dark" />
-                    {formatMXNFromCents(service.priceCents)}
-                  </span>
-                </div>
-
-                <div className="mt-5 grid gap-3">
-                  <label className="grid gap-2 text-sm font-black text-neutral-950">
-                    Nombre
-                    <input
-                      className="input"
-                      value={draft.name}
-                      onChange={(event) => setDraft(service.id, { name: event.target.value })}
-                    />
-                  </label>
-                  <label className="grid gap-2 text-sm font-black text-neutral-950">
-                    Descripcion
-                    <textarea
-                      className="input min-h-20"
-                      value={draft.description}
-                      onChange={(event) =>
-                        setDraft(service.id, { description: event.target.value })
-                      }
-                    />
-                  </label>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <label className="grid gap-2 text-sm font-black text-neutral-950">
-                      Duración (min)
-                      <input
-                        className="input"
-                        type="number"
-                        min="5"
-                        step="5"
-                        value={draft.durationMinutes}
-                        onChange={(event) =>
-                          setDraft(service.id, { durationMinutes: event.target.value })
-                        }
-                      />
-                    </label>
-                    <label className="grid gap-2 text-sm font-black text-neutral-950">
-                      Precio (MXN)
-                      <input
-                        className="input"
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={draft.priceMx}
-                        onChange={(event) =>
-                          setDraft(service.id, { priceMx: event.target.value })
-                        }
-                      />
-                    </label>
-                    <label className="flex items-end gap-3 text-sm font-black text-neutral-950">
-                      <input
-                        type="checkbox"
-                        checked={draft.isActive}
-                        onChange={(event) =>
-                          setDraft(service.id, { isActive: event.target.checked })
-                        }
-                      />
-                      Disponible
-                    </label>
-                  </div>
-                  <div className="flex flex-wrap gap-3">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={savingId === service.id}
-                      onClick={() => updateService(service.id)}
-                    >
-                      {savingId === service.id ? "Guardando..." : "Guardar cambios"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-outline"
-                      disabled={savingId === service.id}
-                      onClick={() =>
-                        updateService(service.id, { isActive: !service.isActive })
-                      }
-                    >
-                      {service.isActive ? "Desactivar" : "Activar"}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {/* TODO Phase 6: connect services to advanced payment preferences, cancellation
-          fees, barber-specific service rules, and audit history. */}
+export default function AdminServicesClient() {
+  const [revision, refresh] = useState(0);
+  const list = useApi<{ items: Service[] }>("/api/admin/services", revision);
+  const [edit, setEdit] = useState<Service | null>();
+  const [success, setSuccess] = useState("");
+  return <div className="space-y-4">
+    <button className="btn-primary" onClick={() => setEdit(null)}>Nuevo servicio</button>
+    <AdminError error={list.error} />
+    {list.loading && <p role="status">Cargando servicios…</p>}
+    {success && <p role="status" className="rounded-sm bg-emerald-50 p-3 text-emerald-900">{success}</p>}
+    {list.data?.items.length === 0 && <p role="status">Todavía no hay servicios.</p>}
+    <div className="grid gap-3 sm:grid-cols-2">
+      {list.data?.items.map((item) => <article key={item.id} className="min-w-0 rounded-sm border border-border bg-white p-4">
+        <ServicePhoto url={item.imageUrl} alt="" className="mb-3 aspect-[3/2] max-h-48 w-full rounded-sm object-cover" />
+        <h3 className="break-words text-lg font-bold">{item.name}</h3>
+        <p className="break-words text-sm">{item.description}</p>
+        <p className="my-2 text-sm">{formatMXNFromCents(item.priceCents)} MXN · {item.isActive ? "Publicado" : "Inactivo"}
+          {item.category && " · " + item.category}{item.isDemo && " · Ejemplo"}</p>
+        <button className="btn-outline" onClick={() => setEdit(item)}>Editar servicio</button>
+      </article>)}
     </div>
-  );
+    {edit !== undefined && <ServiceForm key={edit?.id ?? "new"} service={edit} categories={serviceCategories(list.data?.items ?? [])}
+      onClose={() => setEdit(undefined)}
+      onSave={(message) => { setEdit(undefined); setSuccess(message); refresh(revision + 1); }} />}
+  </div>;
 }
 
-export default AdminServicesClient;
+function ServiceForm({ service, categories, onSave, onClose }: {
+  service: Service | null; categories: ReturnType<typeof serviceCategories>; onSave: (message: string) => void; onClose: () => void;
+}) {
+  const [saved, setSaved] = useState(service);
+  const [file, setFile] = useState<File>();
+  const [preview, setPreview] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [form, setForm] = useState({ name: service?.name ?? "", description: service?.description ?? "", details: service?.details ?? "", category: service?.category ?? "",
+    photoAlt: service?.photoAlt ?? "", price: service ? String(service.priceCents / 100) : "", isActive: service?.isActive ?? true,
+    isBookable: service?.isBookable ?? true, displayOrder: service?.displayOrder ?? 0, approveDemo: false });
+  const [error, setError] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!preview) return;
+    return () => URL.revokeObjectURL(preview);
+  }, [preview]);
+
+  async function removeService() {
+    if (!saved || busy || !window.confirm("¿Eliminar este servicio?")) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { cleanupPending } = await requestJson<{ cleanupPending: boolean }>("/api/admin/services/" + saved.id, { method: "DELETE" });
+      onSave(cleanupPending ? "Servicio eliminado. La imagen quedó pendiente de retirar." : "Servicio eliminado.");
+    } catch (failure) { setError(failure); }
+    finally { setBusy(false); }
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || (saved?.isActive && !form.isActive && !window.confirm("¿Desactivar este servicio?"))) return;
+    if (file && file.size > 3 * 1024 * 1024) { setError("La foto debe pesar hasta 3 MB."); return; }
+    setError(undefined);
+    setBusy(true);
+    try {
+      const { price, ...data } = form;
+      const collection = "/api/admin/services";
+      const { item } = await sendJson<{ item: Service }>(collection + (saved ? "/" + saved.id : ""), saved ? "PATCH" : "POST",
+        { ...data, priceCents: Math.round(Number(price) * 100) });
+      setSaved(item);
+      const endpoint = collection + "/" + item.id + "/photo";
+      try {
+        let cleanupPending = false;
+        if (file) {
+          const body = new FormData();
+          body.set("photo", file);
+          ({ cleanupPending } = await requestJson<{ cleanupPending: boolean }>(endpoint, { method: "POST", body }));
+        } else if (remove) {
+          ({ cleanupPending } = await requestJson<{ cleanupPending: boolean }>(endpoint, { method: "DELETE" }));
+        }
+        onSave(cleanupPending ? "Servicio guardado. Quedó pendiente retirar la imagen anterior." : "Servicio guardado.");
+      } catch (failure) {
+        setError("Servicio guardado. No se pudo actualizar la foto. " + (failure as Error).message);
+      }
+    } catch (failure) { setError(failure); }
+    finally { setBusy(false); }
+  }
+  return <form className="space-y-4 rounded-sm border border-border bg-white p-4" onSubmit={submit}>
+    <h2 className="font-display text-xl font-bold">{service ? "Editar " + service.name : "Crear servicio"}</h2>
+    <AdminError error={error} />
+    <AdminField label="Nombre"><input className="input mt-1" minLength={2} maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></AdminField>
+    <AdminField label="Categoría"><input className="input mt-1" list="service-categories" maxLength={40} value={form.category}
+      onChange={(event) => setForm({ ...form, category: event.target.value })} /></AdminField>
+    <datalist id="service-categories">{categories.map(({ key, label }) => <option key={key} value={label} />)}</datalist>
+    <AdminField label="Descripción corta"><textarea className="input mt-1" maxLength={500} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></AdminField>
+    <AdminField label="Qué incluye"><textarea className="input mt-1" maxLength={1800} value={form.details} onChange={(event) => setForm({ ...form, details: event.target.value })} /></AdminField>
+    <AdminField label="Precio en pesos (MXN)"><input className="input mt-1" type="number" min="0" max="100000" step=".01" required value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></AdminField>
+    <AdminField label="Orden de aparición"><input className="input mt-1" type="number" min={0} max={10000}
+      value={form.displayOrder} required onChange={(event) => setForm({ ...form, displayOrder: event.target.valueAsNumber })} /></AdminField>
+    <div className="space-y-2">
+      <ServicePhoto url={remove ? null : preview || saved?.imageUrl} alt="Vista previa" className="aspect-[3/2] max-w-56 rounded-sm object-cover" />
+      <AdminField label="Foto del servicio"><input type="file" accept="image/jpeg,image/png,image/webp" className="block max-w-full"
+        onChange={(event) => {
+          const selected = event.target.files?.[0];
+          setFile(selected);
+          setPreview(selected ? URL.createObjectURL(selected) : "");
+          setRemove(false);
+        }} /></AdminField>
+      <AdminField label="Texto alternativo de la foto"><input className="input mt-1" maxLength={180} value={form.photoAlt}
+        onChange={(event) => setForm({ ...form, photoAlt: event.target.value })} /></AdminField>
+      {saved?.imageUrl && !remove && <button type="button" className="btn-outline" onClick={() => {
+        if (window.confirm("¿Quitar esta foto al guardar el servicio?")) { setRemove(true); setFile(undefined); setPreview(""); }
+      }}>Quitar foto del servicio</button>}
+    </div>
+    <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Mostrar en el catálogo público</label>
+    <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.isBookable} onChange={(event) => setForm({ ...form, isBookable: event.target.checked })} /> Disponible para reservar en línea</label>
+    {saved?.isDemo && <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.approveDemo}
+      onChange={(event) => setForm({ ...form, approveDemo: event.target.checked })} /> Revisé el precio y el contenido. Aprobar como servicio de la barbería.</label>}
+    <div className="flex flex-wrap gap-2"><button className="btn-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar servicio"}</button>
+      <button type="button" className="btn-outline" onClick={onClose} disabled={busy}>Cerrar edición</button>
+      {saved && <button type="button" className="btn-outline text-danger" disabled={busy} onClick={removeService}>Eliminar servicio</button>}
+    </div>
+  </form>;
+}

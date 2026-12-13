@@ -3,48 +3,63 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack",
-    "dev:clean": "node scripts/clean-next-dev.mjs && next dev --turbopack",
-    "dev:no-turbo": "node scripts/clean-next-dev.mjs && next dev",
-    "booking:dedupe:dry": "node scripts/reconcile-active-booking-duplicates.mjs",
-    "booking:dedupe:apply": "node scripts/reconcile-active-booking-duplicates.mjs --execute",
-    "db:seed": "node scripts/seed-barbershop.mjs",
-    "postinstall": "prisma generate",
+    "dev": "node scripts/run-with-env.mjs project next dev --turbopack",
+    "dev:clean": "node scripts/clean-next-dev.mjs && npm run dev",
+    "dev:no-turbo": "node scripts/clean-next-dev.mjs && node scripts/run-with-env.mjs project next dev --webpack",
+    "db:seed": "node scripts/run-with-env.mjs project script seed-barbershop.mjs",
+    "db:admin:sync": "node scripts/run-with-env.mjs project script seed-barbershop.mjs --sync",
+    "db:seed:demo": "node scripts/run-with-env.mjs demo script seed-demo.mjs",
+    "demo": "node scripts/run-with-env.mjs demo next start --hostname localhost --port 3002",
+    "postinstall": "node scripts/run-with-env.mjs project prisma generate",
     "test": "vitest run",
-    "build": "prisma generate && next build",
-    "start": "next start"
+    "build": "node scripts/run-with-env.mjs project prisma generate && node scripts/run-with-env.mjs project next build",
+    "start": "node scripts/run-with-env.mjs project next start",
+    "db:migrate": "node scripts/run-with-env.mjs project prisma migrate deploy",
+    "typecheck": "node scripts/run-with-env.mjs project next typegen && tsc --noEmit",
+    "lint": "eslint .",
+    "test:browser": "playwright test",
+    "verify:live": "node scripts/run-with-env.mjs project script verify-live.mjs",
+    "db:catalog": "node scripts/run-with-env.mjs project script publish-catalog.mjs"
   },
   "dependencies": {
-    "@prisma/client": "^6.16.2",
-    "bcrypt": "^6.0.0",
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@prisma/client": "6.19.3",
     "bcryptjs": "^3.0.2",
     "date-fns": "^2.30.0",
     "date-fns-tz": "^1.3.8",
-    "framer-motion": "^12.23.12",
     "jose": "^6.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mercadopago": "^2.9.0",
-    "next": "16.0.10",
+    "next": "16.5.0",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
     "react-icons": "^5.5.0",
-    "resend": "^6.9.1",
-    "swr": "^2.3.6",
-    "zod": "^4.1.9"
+    "sharp": "^0.35.6",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/bcrypt": "^6.0.0",
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/ms": "^2.1.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "autoprefixer": "^10.4.21",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.0",
     "postcss": "^8.5.6",
-    "prisma": "^6.16.2",
-    "tailwindcss": "^4.1.12",
+    "prisma": "6.19.3",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5",
     "vitest": "^4.1.5"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6",
+      "deepmerge-ts": "8.0.2"
+    }
   }
 }

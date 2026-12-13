@@ -1,312 +1,110 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { FiArrowLeft, FiArrowRight, FiCalendar } from "react-icons/fi";
-import type { Appointment, Barber, BlockedSlot } from "@/lib/types";
-import { cn, getTodayInputValue } from "@/lib/utils";
-import WalkInBlockForm from "@/components/admin/WalkInBlockForm";
-import EmptyState from "@/components/ui/EmptyState";
-import SectionCard from "@/components/ui/SectionCard";
-import StatusBadge, { type StatusTone } from "@/components/ui/StatusBadge";
+import { useCallback, useState } from "react";
+import { FiChevronLeft, FiChevronRight } from "react-icons/fi";
+import { addDays } from "@/lib/scheduling";
+import { dateLabel, paymentLabels, statusLabels } from "@/lib/display";
+import type { Appointment, Barber, Service } from "@/lib/types";
+import { useApi } from "@/lib/use-api";
+import { cn } from "@/lib/utils";
+import { AdminError, AdminField } from "./AdminFeedback";
+import AppointmentDetailModal, { type Editor } from "./AppointmentDetailModal";
 
-type CalendarResponse = {
-  weekStart: string;
-  weekEnd: string;
-  days: string[];
-  appointments: Appointment[];
-  blockedSlots: BlockedSlot[];
+const slots = {
+  available: { label: "Disponible", style: "bg-emerald-50 text-emerald-800" },
+  blocked: { label: "Bloqueado", style: "bg-amber-100 text-amber-900" },
+  unavailable: { label: "Sin atención", style: "bg-cream text-muted" },
+  occupied: { label: "Ocupado", style: "bg-sky-50 text-sky-900" },
 };
 
-type ListResponse<T> = { items: T[] };
-
-const DAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
-
-const statusTone: Record<Appointment["status"], StatusTone> = {
-  PENDING: "warning",
-  PENDING_PAYMENT: "info",
-  CONFIRMED: "success",
-  COMPLETED: "neutral",
-  CANCELLED: "danger",
-  NO_SHOW: "danger",
+const styles = {
+  CONFIRMED: "bg-sky-100 text-sky-950", COMPLETED: "bg-emerald-100 text-emerald-950",
+  NO_SHOW: "bg-rose-100 text-rose-950", CANCELLED: "bg-stone-200 text-stone-700",
+  PENDING: "bg-violet-100 text-violet-950", PENDING_PAYMENT: "bg-violet-100 text-violet-950",
 };
 
-function addDays(date: string, days: number) {
-  const value = new Date(`${date}T00:00:00.000Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-}
+type Calendar = {
+  dates: string[]; today: string; barbers: { id: string; name: string }[];
+  columns: Array<{ date: string; barberId: string; name: string; hours: Array<{
+    start: string; end: string; state: keyof typeof slots; items: Appointment[];
+  }> }>;
+};
 
-function getMonday(date: string) {
-  const value = new Date(`${date}T00:00:00.000Z`);
-  const day = value.getUTCDay() || 7;
-  value.setUTCDate(value.getUTCDate() - day + 1);
-  return value.toISOString().slice(0, 10);
-}
-
-function dayLabel(value: string, index: number) {
-  try {
-    const dn = new Date(`${value}T00:00:00.000Z`).getUTCDate();
-    return { name: DAY_LABELS[index] ?? "", num: dn };
-  } catch {
-    return { name: DAY_LABELS[index] ?? "", num: value.slice(8, 10) };
-  }
-}
-
-function formatRange(weekStart: string, weekEnd: string) {
-  try {
-    const a = new Date(`${weekStart}T00:00:00.000Z`).toLocaleDateString("es-MX", {
-      day: "numeric",
-      month: "short",
-    });
-    const b = new Date(`${weekEnd}T00:00:00.000Z`).toLocaleDateString("es-MX", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-    return `${a} – ${b}`;
-  } catch {
-    return `${weekStart} – ${weekEnd}`;
-  }
-}
-
-async function readApiError(response: Response, fallback: string) {
-  const data = (await response.json().catch(() => null)) as { error?: string; message?: string } | null;
-  return data?.message ?? data?.error ?? fallback;
-}
-
-export function AdminCalendarClient() {
-  const today = getTodayInputValue();
-  const [weekStart, setWeekStart] = useState(getMonday(today));
+export default function AdminCalendarClient({ today }: { today: string }) {
+  const [date, setDate] = useState(today);
+  const [view, setView] = useState<"day" | "week">("day");
   const [barberId, setBarberId] = useState("");
-  const [barbers, setBarbers] = useState<Barber[]>([]);
-  const [data, setData] = useState<CalendarResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const [revision, refresh] = useState(0);
+  const [editor, setEditor] = useState<Editor>();
+  const [notice, setNotice] = useState("");
+  const closeEditor = useCallback(() => setEditor(undefined), []);
+  const params = new URLSearchParams({ date, view, ...(barberId ? { barberId } : {}), ...(status ? { status } : {}) });
+  const calendar = useApi<Calendar>(date ? "/api/admin/calendar?" + params : null, revision);
+  const barbers = useApi<{ items: Barber[] }>("/api/admin/barbers");
+  const services = useApi<{ items: Service[] }>("/api/admin/services");
 
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      const query = new URLSearchParams({ weekStart });
-      if (barberId) query.set("barberId", barberId);
-      const [calendarRes, barbersRes] = await Promise.all([
-        fetch(`/api/admin/calendar?${query.toString()}`, { cache: "no-store" }),
-        fetch("/api/admin/barbers", { cache: "no-store" }),
-      ]);
-      if (!calendarRes.ok) throw new Error(await readApiError(calendarRes, "No se pudo cargar el calendario."));
-      if (!barbersRes.ok) throw new Error(await readApiError(barbersRes, "No se pudieron cargar los barberos."));
-      const calendar = (await calendarRes.json()) as CalendarResponse;
-      const barberData = (await barbersRes.json()) as ListResponse<Barber>;
-      setData(calendar);
-      setBarbers(barberData.items);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Error al cargar calendario.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [weekStart, barberId]);
-
-  const grouped = useMemo(() => {
-    const days = data?.days ?? [];
-    return days.map((day, index) => ({
-      day,
-      index,
-      appointments: (data?.appointments ?? []).filter(
-        (appointment) => appointment.appointmentDate.slice(0, 10) === day
-      ),
-      blockedSlots: (data?.blockedSlots ?? []).filter(
-        (slot) => slot.blockDate.slice(0, 10) === day
-      ),
-    }));
-  }, [data]);
-
-  return (
-    <div className="space-y-6">
-      {error && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
-          {error}
-        </div>
-      )}
-
-      <SectionCard
-        kicker="Vista semanal"
-        title={data ? formatRange(data.weekStart, data.weekEnd) : "Semana"}
-        description="Filtra por barbero y navega semana por semana."
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="btn-outline h-10 rounded-xl text-xs"
-              onClick={() => setWeekStart(addDays(weekStart, -7))}
-              aria-label="Semana anterior"
-            >
-              <FiArrowLeft aria-hidden /> Anterior
-            </button>
-            <button
-              type="button"
-              className="btn-outline h-10 rounded-xl text-xs"
-              onClick={() => setWeekStart(getMonday(today))}
-            >
-              Hoy
-            </button>
-            <button
-              type="button"
-              className="btn-outline h-10 rounded-xl text-xs"
-              onClick={() => setWeekStart(addDays(weekStart, 7))}
-              aria-label="Semana siguiente"
-            >
-              Siguiente <FiArrowRight aria-hidden />
-            </button>
-          </div>
-        }
-      >
-        <div className="grid gap-3 md:grid-cols-2 md:items-end">
-          <label className="grid gap-2 text-xs font-bold uppercase tracking-wide text-neutral-500">
-            Semana inicia
-            <input
-              className="input"
-              type="date"
-              value={weekStart}
-              onChange={(event) => setWeekStart(getMonday(event.target.value))}
-            />
-          </label>
-          <label className="grid gap-2 text-xs font-bold uppercase tracking-wide text-neutral-500">
-            Barbero
-            <select className="input" value={barberId} onChange={(event) => setBarberId(event.target.value)}>
-              <option value="">Todos</option>
-              {barbers.map((barber) => (
-                <option key={barber.id} value={barber.id}>{barber.name}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </SectionCard>
-
-      <WalkInBlockForm
-        barbers={barbers}
-        initialDate={weekStart}
-        initialBarberId={barberId}
-        onCreated={load}
-        compact
-      />
-
-      <SectionCard
-        kicker="Calendario"
-        title="Resumen semanal"
-        description="Citas y bloqueos por día. Haz clic en una cita para abrir la agenda del día."
-      >
-        {loading ? (
-          <div className="rounded-2xl border border-stone-200 bg-cream/40 p-8 text-center text-neutral-500">
-            Cargando calendario…
-          </div>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7">
-            {grouped.map((day) => {
-              const isToday = day.day === today;
-              const { name, num } = dayLabel(day.day, day.index);
-              return (
-                <article
-                  key={day.day}
-                  className={cn(
-                    "flex min-h-72 flex-col rounded-2xl border bg-white p-3 transition",
-                    isToday
-                      ? "border-brand bg-gradient-to-b from-brand-soft/60 to-white ring-1 ring-brand/30"
-                      : "border-stone-200"
-                  )}
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <p className={cn(
-                        "text-[10px] font-bold uppercase tracking-[0.14em]",
-                        isToday ? "text-brand-dark" : "text-neutral-500"
-                      )}>
-                        {name}
-                      </p>
-                      <p className="font-display text-2xl font-bold leading-none text-neutral-950">
-                        {num}
-                      </p>
-                    </div>
-                    <Link
-                      href={`/admin/agenda?date=${day.day}`}
-                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-neutral-700 transition hover:border-brand/60 hover:text-brand-dark"
-                    >
-                      Agenda
-                    </Link>
-                  </div>
-
-                  <div className="mt-3 grid flex-1 gap-2">
-                    {day.appointments.length === 0 && day.blockedSlots.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-stone-200 bg-cream/40 p-3 text-center text-[11px] font-semibold text-neutral-400">
-                        Sin movimientos
-                      </p>
-                    ) : (
-                      <>
-                        {day.appointments.map((appointment) => (
-                          <Link
-                            key={appointment.id}
-                            href={`/admin/agenda?date=${day.day}`}
-                            className="group rounded-xl border border-stone-200 bg-white p-2.5 text-xs transition hover:-translate-y-0.5 hover:border-brand hover:shadow-[0_12px_30px_-20px_rgba(208,136,25,0.6)]"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="rounded-md bg-cream px-1.5 py-0.5 font-bold tabular-nums text-neutral-900">
-                                {appointment.startTime}
-                              </span>
-                              <StatusBadge tone={statusTone[appointment.status]} dot={false}>
-                                {appointment.status === "PENDING_PAYMENT" ? "Pago" : appointment.status === "CONFIRMED" ? "OK" : appointment.status === "PENDING" ? "Pend" : appointment.status === "CANCELLED" ? "Canc" : appointment.status === "NO_SHOW" ? "NS" : "Comp"}
-                              </StatusBadge>
-                            </div>
-                            <p className="mt-1.5 truncate font-bold text-neutral-950">
-                              {appointment.customer.fullName}
-                            </p>
-                            <p className="mt-0.5 truncate text-neutral-600">
-                              {appointment.service.name}
-                            </p>
-                            <p className="mt-0.5 truncate text-neutral-400">
-                              {appointment.barber.name}
-                            </p>
-                          </Link>
-                        ))}
-                        {day.blockedSlots.map((slot) => (
-                          <div
-                            key={slot.id}
-                            className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs"
-                          >
-                            <p className="font-bold tabular-nums text-neutral-950">
-                              {slot.startTime}–{slot.endTime}
-                            </p>
-                            <p className="mt-0.5 truncate text-neutral-600">
-                              {slot.barber?.name ?? "Barbero"}
-                            </p>
-                            <p className="mt-0.5 truncate text-neutral-400">
-                              {slot.reason || "Bloqueo"}
-                            </p>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-        {!loading && data && data.appointments.length === 0 && data.blockedSlots.length === 0 && (
-          <EmptyState
-            icon={<FiCalendar aria-hidden />}
-            title="Semana sin actividad"
-            description="No hay citas ni bloqueos en este rango. Cambia de semana o ajusta el filtro de barbero."
-            className="mt-4"
-          />
-        )}
-      </SectionCard>
-    </div>
+  const columns = calendar.data?.columns ?? [];
+  const hours = columns[0]?.hours ?? [];
+  const visibleRows = hours.map((_, i) => i).filter((i) =>
+    columns.some((col) => col.hours[i].state !== "unavailable" || col.hours[i].items.length),
   );
-}
+  const indices = visibleRows.length
+    ? hours.map((_, i) => i).slice(visibleRows[0], visibleRows[visibleRows.length - 1] + 1)
+    : hours.map((_, i) => i).slice(11, 20);
 
-export default AdminCalendarClient;
+  return <div className="space-y-4">
+    <div className="grid items-end gap-3 rounded-sm border border-border bg-white p-4 sm:grid-cols-2 xl:grid-cols-[auto_minmax(0,1.1fr)_minmax(0,.75fr)_minmax(0,1.55fr)_minmax(0,1.2fr)_auto]">
+      <div className="flex gap-2">
+        <button className="btn-outline" aria-label="Anterior" onClick={() => setDate(addDays(date || today, view === "day" ? -1 : -7))}><FiChevronLeft /></button>
+        <button className="btn-outline" onClick={() => setDate(calendar.data?.today ?? today)}>Hoy</button>
+        <button className="btn-outline" aria-label="Siguiente" onClick={() => setDate(addDays(date || today, view === "day" ? 1 : 7))}><FiChevronRight /></button>
+      </div>
+      <AdminField label="Fecha"><input type="date" className="input mt-1" value={date} onChange={(event) => setDate(event.target.value)} /></AdminField>
+      <AdminField label="Vista"><select className="input mt-1" value={view} onChange={(event) => setView(event.target.value === "week" ? "week" : "day")}><option value="day">Día</option><option value="week">Semana</option></select></AdminField>
+      <AdminField label="Barbero"><select className="input mt-1" value={barberId} onChange={(event) => setBarberId(event.target.value)}>
+        <option value="">Todos</option>{barbers.data?.items.map((barber) => <option value={barber.id} key={barber.id}>{barber.name}</option>)}
+      </select></AdminField>
+      <AdminField label="Estado de cita"><select className="input mt-1" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <option value="">Todos</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></AdminField>
+      <button className="btn-primary justify-self-start xl:w-full" disabled={!barbers.data || !services.data || !date}
+        onClick={() => setEditor({ date, barberId, time: "" })}>Nueva reservación</button>
+    </div>
+    <AdminError error={calendar.error ?? barbers.error ?? services.error} />
+    {notice && <p role="status" className="rounded-sm bg-emerald-50 p-3 text-emerald-900">{notice}</p>}
+    {calendar.loading && <p role="status">Cargando calendario…</p>}
+    {calendar.data && columns.length === 0 && <p role="status">No hay barberos para mostrar.</p>}
+    {!!columns.length && <div tabIndex={0} aria-label="Calendario de citas. Desliza para recorrer las columnas." className="max-w-full overflow-x-auto rounded-sm border border-border bg-white">
+      <table className="w-full border-separate border-spacing-0 text-left text-sm">
+        <thead><tr>
+          <th scope="col" className="sticky left-0 z-10 bg-cream px-3 py-3">Hora</th>
+          {columns.map((col) => <th scope="col" key={col.date + col.barberId} className="min-w-40 border-l border-border bg-cream p-3">
+            {col.name}<span className="block text-xs font-normal">{dateLabel(col.date)}</span>
+          </th>)}
+        </tr></thead>
+        <tbody>{indices.map((i) => <tr key={hours[i].start}>
+          <th scope="row" className="sticky left-0 border-t border-border bg-white px-3 py-2 align-top tabular-nums">{hours[i].start}</th>
+          {columns.map((col) => {
+            const hour = col.hours[i];
+            const state = slots[hour.state];
+            return <td key={col.date + col.barberId} className="space-y-1.5 border-l border-t border-border p-1.5 align-top">
+              {hour.items.map((row) => <button key={row.id} className={cn("block w-full break-words rounded-sm p-2 text-left", styles[row.status])}
+                onClick={() => setEditor({ item: row })} disabled={!barbers.data || !services.data}>
+                <strong>{row.customer.fullName}</strong><span className="block">{row.service.name}</span>
+                <span className="block text-xs">{row.startTime}–{row.endTime} · {statusLabels[row.status]}</span>
+                <span className="block text-xs">{paymentLabels[row.paymentStatus]}</span>
+              </button>)}
+              {hour.state === "available" ? <button className={cn("min-h-10 w-full rounded-sm p-2 text-left font-semibold", state.style)}
+                disabled={!barbers.data || !services.data}
+                onClick={() => setEditor({ date: col.date, barberId: col.barberId, time: hour.start })}>+ Disponible</button>
+                : (!hour.items.length || hour.state === "blocked") && <span className={cn("block rounded-sm p-2 text-xs", state.style)}>{state.label}</span>}
+            </td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {editor && barbers.data && services.data && <AppointmentDetailModal editor={editor} barbers={barbers.data.items} services={services.data.items}
+      onClose={closeEditor} onSaved={(message) => { closeEditor(); setNotice(message); refresh(revision + 1); }} />}
+  </div>;
+}

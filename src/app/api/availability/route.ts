@@ -1,18 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getAvailableSlots } from "@/lib/barbershop";
-import { barbershopErrorResponse } from "@/lib/barbershop-api";
+import { barbershopErrorResponse, json } from "@/lib/barbershop-api";
+import { dateSchema, idSchema } from "@/lib/scheduling";
 
-export const runtime = "nodejs";
+const query = z.object({ barberId: idSchema, serviceId: idSchema, date: dateSchema });
 
-export async function GET(req: NextRequest) {
+export async function GET(req: Request) {
   try {
-    const url = new URL(req.url);
-    const barberId = url.searchParams.get("barberId") ?? "";
-    const serviceId = url.searchParams.get("serviceId") ?? "";
-    const date = url.searchParams.get("date") ?? "";
-
-    const items = await getAvailableSlots(barberId, serviceId, date);
-    return NextResponse.json({ items });
+    const params = query.parse(Object.fromEntries(new URL(req.url).searchParams));
+    return json({ items: await getAvailableSlots(params) });
   } catch (error) {
     return barbershopErrorResponse(error);
   }

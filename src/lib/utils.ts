@@ -23,7 +23,8 @@ export function formatMXNFromCents(cents: number) {
   return (cents / 100).toLocaleString("es-MX", {
     style: "currency",
     currency: "MXN",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
   });
 }
 
@@ -31,16 +32,18 @@ export function formatDuration(minutes: number) {
   return `${minutes} min`;
 }
 
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
 export function getTodayInputValue(
   now = new Date(),
   timeZone = BUSINESS_TIME_ZONE
 ) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
+  let formatter = dateFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dateFormatters.set(timeZone, formatter);
+  }
+  const parts = formatter.formatToParts(now);
   const byType = Object.fromEntries(
     parts.map((part) => [part.type, part.value])
   );

@@ -1,1 +1,5 @@
-export { metadata, default } from "../../privacidad/page";
+import { permanentRedirect } from "next/navigation";
+
+export default function LegacyPrivacyPage() {
+  permanentRedirect("/privacidad");
+}

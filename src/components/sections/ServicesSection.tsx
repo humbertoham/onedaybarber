@@ -1,104 +1,51 @@
-"use client";
-
 import Link from "next/link";
-import { motion, cubicBezier, type Variants } from "framer-motion";
-import { FiArrowRight, FiClock } from "react-icons/fi";
-import { services } from "@/data/services";
+import { FiArrowUpRight, FiClock } from "react-icons/fi";
+import type { EditorialPhoto } from "@/data/editorialPhotos";
 import Container from "@/components/ui/Container";
-import SectionHeading from "@/components/ui/SectionHeading";
-import ServiceIcon from "./ServiceIcon";
+import EditorialImage from "@/components/ui/EditorialImage";
+import ServicePhoto from "@/components/ui/ServicePhoto";
+import type { Service } from "@/lib/types";
 import { formatDuration, formatMXNFromCents } from "@/lib/utils";
 
-const EASE = cubicBezier(0.22, 1, 0.36, 1);
-
-const cardVariants: Variants = {
-  hidden: { opacity: 0, y: 18 },
-  show: (index: number = 0) => ({
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.5, delay: index * 0.05, ease: EASE },
-  }),
-};
-
-type ServicesSectionProps = {
-  showAll?: boolean;
-};
-
-export function ServicesSection({ showAll = false }: ServicesSectionProps) {
-  const visibleServices = showAll ? services : services.slice(0, 6);
-
-  return (
-    <section className="section relative overflow-hidden bg-white">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-stone-200 to-transparent"
-      />
-      <Container>
-        <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-          <SectionHeading
-            eyebrow="Servicios"
-            title={
-              <>
-                Cortes y barba con{" "}
-                <span className="text-gradient-brand">detalle real</span>.
-              </>
-            }
-            description="Servicios pensados para el día a día, ocasiones especiales y clientes que cuidan los detalles."
-          />
-          {!showAll && (
-            <Link
-              href="/servicios"
-              className="inline-flex items-center gap-2 self-start rounded-full border border-stone-200 bg-white px-5 py-2.5 text-sm font-bold text-neutral-900 transition hover:border-brand hover:text-brand-dark md:self-auto"
-            >
-              Ver todos
-              <FiArrowRight aria-hidden />
-            </Link>
-          )}
-        </div>
-
-        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleServices.map((service, index) => (
-            <motion.article
-              id={service.slug ?? service.id}
-              key={service.id}
-              variants={cardVariants}
-              initial="hidden"
-              whileInView="show"
-              viewport={{ once: true, margin: "-80px" }}
-              custom={index}
-              className="group relative overflow-hidden rounded-3xl border border-stone-200/80 bg-gradient-to-br from-white via-cream/30 to-white p-5 shadow-[0_22px_50px_-32px_rgba(23,23,23,0.4)] transition hover:-translate-y-0.5 hover:shadow-[0_30px_60px_-32px_rgba(208,136,25,0.45)]"
-            >
-              <div
-                aria-hidden
-                className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-brand/10 blur-2xl opacity-0 transition group-hover:opacity-100"
-              />
-              <div className="relative flex items-start justify-between gap-4">
-                <span className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-brand to-brand-dark text-black shadow-[0_12px_24px_-12px_rgba(208,136,25,0.85)]">
-                  <ServiceIcon name={service.icon ?? "scissors"} className="h-5 w-5" />
-                </span>
-                {service.featured && <span className="badge">Popular</span>}
+export default function ServicesSection({ services, photo, bookableIds }: { services: Service[]; photo: EditorialPhoto; bookableIds: string[] }) {
+  const visible = services.slice(0, 4);
+  return <section className="section services-commercial" aria-labelledby="titulo-servicios">
+    <Container className="services-layout">
+      <EditorialImage photo={photo} className="services-photo" sizes="(max-width: 767px) 94vw, 48vw" />
+      <div className="services-body min-w-0">
+        <header className="mb-5">
+          <h2 id="titulo-servicios" className="section-title">Corte y barba</h2>
+          <p className="commercial-lead">Consulta el menú y el precio antes de reservar. Cada cita dura una hora y se paga en efectivo en la barbería.</p>
+        </header>
+        <div className="services-details">
+        {visible.length ? <div className="service-list">
+          {visible.map((service) => <article key={service.id} id={service.id} className="service-row">
+            <div className="flex min-w-0 flex-wrap items-start gap-3">
+              {service.imageUrl && <figure className="w-20 shrink-0 sm:w-24">
+                <ServicePhoto url={service.imageUrl} alt={service.photoAlt ?? ""} className="aspect-[3/2] w-full object-cover">
+                  {service.illustrative && <figcaption className="mt-1 text-[0.65rem] leading-tight text-muted">Foto ilustrativa</figcaption>}
+                </ServicePhoto>
+              </figure>}
+              <div className="min-w-0 flex-1">
+                <h3 className="break-words text-lg font-bold">{service.name}</h3>
+                {service.description && <p className="mt-1 break-words text-sm leading-relaxed text-muted">{service.description}</p>}
+                <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-muted"><FiClock aria-hidden="true" /> {formatDuration(service.durationMinutes)}</p>
               </div>
-              <h3 className="relative mt-5 font-display text-xl font-bold text-neutral-950">
-                {service.name}
-              </h3>
-              <p className="relative mt-2 min-h-20 text-sm leading-6 text-neutral-600">
-                {service.description}
-              </p>
-              <div className="relative mt-5 flex items-center justify-between gap-3 border-t border-stone-200 pt-4 text-sm">
-                <span className="inline-flex items-center gap-1.5 font-bold text-neutral-500">
-                  <FiClock aria-hidden className="text-brand-dark" />
-                  {formatDuration(service.durationMinutes)}
-                </span>
-                <span className="font-display text-lg font-bold tabular-nums text-neutral-950">
-                  {formatMXNFromCents(service.priceCents)}
-                </span>
-              </div>
-            </motion.article>
-          ))}
+            </div>
+            <div className="flex flex-col items-end text-right">
+              <p className="font-bold tabular-nums">{formatMXNFromCents(service.priceCents)}</p>
+              {bookableIds.includes(service.id) && <Link href={"/reservar?servicio=" + encodeURIComponent(service.id)} className="text-link"
+                aria-label={"Reservar " + service.name}>Reservar <FiArrowUpRight aria-hidden="true" /></Link>}
+            </div>
+          </article>)}
+        </div> : <div className="services-empty">
+          <p className="font-semibold">Consulta el menú vigente con la barbería.</p>
+          <p className="mt-1 text-sm text-muted">Los precios y servicios se publicarán aquí cuando esté abierto el catálogo en línea.</p>
+          <Link href="/contacto" className="text-link mt-1">Ver contacto <FiArrowUpRight aria-hidden="true" /></Link>
+        </div>}
+        <Link href="/servicios" className="btn-outline mt-5">Ver todos los servicios <FiArrowUpRight aria-hidden="true" /></Link>
         </div>
-      </Container>
-    </section>
-  );
+      </div>
+    </Container>
+  </section>;
 }
-
-export default ServicesSection;

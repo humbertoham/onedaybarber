@@ -1,0 +1,2 @@
+ALTER TABLE "BookingRateLimit"
+  ALTER COLUMN "expiresAt" TYPE TIMESTAMPTZ(3) USING ("expiresAt" AT TIME ZONE 'UTC');

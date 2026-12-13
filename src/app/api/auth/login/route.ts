@@ -1,111 +1,49 @@
-import { NextResponse } from "next/server";
-
+import { rejectedOrigin } from "@/lib/request-origin";
 import { compareHash } from "@/lib/hash";
-import { signToken } from "@/lib/jwt";
+import { getJwtSecret, passwordSessionTag, signToken } from "@/lib/jwt";
 import { prisma } from "@/lib/prisma";
-import { enforceRateLimit, maskEmail } from "@/lib/api-security";
-import { logAdminAudit } from "@/lib/admin-audit";
-import { getClientIp } from "@/lib/rate-limit";
+import { getClientIp, consumeRateLimit, rateLimited } from "@/lib/rate-limit";
 import { isAdminRole } from "@/lib/roles";
 import { loginSchema } from "@/lib/zod";
-
-export const runtime = "nodejs";
+import { json } from "@/lib/barbershop-api";
+import { sessionCookie, sessionCookieOptions, sessionLifetime } from "@/lib/session-cookie";
+import { Prisma } from "@prisma/client";
 
 export async function POST(req: Request) {
-  let body: unknown;
-
+  if (rejectedOrigin(req)) return json({ error: "FORBIDDEN", message: "Solicitud no autorizada." }, 403);
+  const input = loginSchema.safeParse(await req.json().catch(() => null));
+  if (!input.success) return json({ error: "INVALID_INPUT", message: "Revisa el correo y la contraseña." }, 400);
+  const { email, password } = input.data;
+  let stage = "configuration";
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "INVALID_JSON" }, { status: 400 });
-  }
-
-  const parsed = loginSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "INVALID" }, { status: 400 });
-  }
-
-  const { email, password } = parsed.data;
-  const normalizedEmail = email.trim().toLowerCase();
-  const limited = await enforceRateLimit(
-    req,
-    `login:${getClientIp(req)}:${normalizedEmail}`,
-    {
-      limit: 5,
-      windowMs: 10 * 60 * 1000,
-    },
-    {
-      action: "SECURITY_RATE_LIMIT_HIT",
-      entityType: "Auth",
-      entityId: "login",
-      metadata: { email: maskEmail(normalizedEmail), route: "/api/auth/login" },
+    getJwtSecret();
+    stage = "rate-limit";
+    const ip = getClientIp(req);
+    const [accountLimit, ipLimit] = await Promise.all([
+      consumeRateLimit("login-account:" + ip + ":" + email, { limit: 5, windowMs: 600_000 }),
+      consumeRateLimit("login-ip:" + ip, { limit: 30, windowMs: 600_000 }),
+    ]);
+    if (accountLimit.limited || ipLimit.limited) return rateLimited(Math.max(accountLimit.retryAfter, ipLimit.retryAfter));
+    stage = "account";
+    const accounts = await prisma.user.findMany({
+      where: { email: { equals: email, mode: "insensitive" } }, take: 2,
+      select: { id: true, role: true, isActive: true, passwordHash: true },
+    });
+    const user = accounts.length === 1 ? accounts[0] : null;
+    if (!user?.isActive || !isAdminRole(user.role) || !(await compareHash(password, user.passwordHash))) {
+      return json({ error: "INVALID_CREDENTIALS", message: "Correo o contraseña incorrectos." }, 401);
     }
-  );
-  if (limited) return limited;
-
-  const user = await prisma.user.findUnique({
-    where: { email: normalizedEmail },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-      role: true,
-      isActive: true,
-      passwordHash: true,
-    },
-  });
-
-  if (!user || !user.isActive || !(await compareHash(password, user.passwordHash))) {
-    await logAdminAudit(prisma, {
-      actorId: null,
-      action: "LOGIN_FAILED",
-      entityType: "Auth",
-      entityId: "login",
-      metadata: {
-        email: maskEmail(normalizedEmail),
-        ip: getClientIp(req),
-      },
+    stage = "session";
+    const response = json({ ok: true });
+    const token = signToken({ sub: user.id, role: user.role, credentialTag: passwordSessionTag(user.passwordHash) });
+    response.cookies.set(sessionCookie, token, {
+      ...sessionCookieOptions(req), maxAge: sessionLifetime,
     });
-    return NextResponse.json({ error: "INVALID_CREDENTIALS" }, { status: 401 });
+    return response;
+  } catch (error) {
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code
+      : error instanceof Prisma.PrismaClientInitializationError ? error.errorCode ?? "DB_INITIALIZATION" : "AUTH_FAILURE";
+    console.error("ADMIN_LOGIN_UNAVAILABLE", stage, code);
+    return json({ error: "AUTH_UNAVAILABLE", message: "El acceso del equipo no está disponible por el momento. Intenta más tarde." }, 503);
   }
-
-  const token = signToken({ sub: user.id, role: user.role, email: user.email });
-
-  const res = NextResponse.json(
-    {
-      ok: true,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-      },
-    },
-    { headers: { "Cache-Control": "no-store" } }
-  );
-
-  res.cookies.set("session", token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 7,
-  });
-
-  if (isAdminRole(user.role)) {
-    await logAdminAudit(prisma, {
-      actorId: user.id,
-      action: "LOGIN_SUCCESS_ADMIN",
-      entityType: "User",
-      entityId: user.id,
-      metadata: {
-        email: maskEmail(user.email),
-        role: user.role,
-      },
-    });
-  }
-
-  return res;
 }

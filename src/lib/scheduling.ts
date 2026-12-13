@@ -1,221 +1,126 @@
-import { AppointmentStatus, type Prisma } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
+import { z } from "zod";
+import { BUSINESS_TIME_ZONE } from "@/lib/constants";
+import { getTodayInputValue } from "@/lib/utils";
+import { zonedTimeToUtc } from "date-fns-tz";
 
-/**
- * Centralized scheduling integrity helpers (Phase 8).
- *
- * These helpers concentrate the "is this barber/date/time slot available?"
- * decision in a single place so it can be re-used by:
- *
- *  - public booking flow (`createAppointment`)
- *  - admin manual appointment creation
- *  - admin blocked-slot creation
- *  - public availability listing
- *  - tests / race-condition simulations
- *
- * Side-effect free unless the function takes a Prisma client, in which case it
- * issues read-only queries against `appointment` / `blockedSlot`. The caller
- * is responsible for wrapping the helpers in a transaction when an
- * "availability check + write" must be atomic.
- */
+export const HOUR = 60;
+export const OCCUPIED = ["PENDING", "CONFIRMED", "COMPLETED"] as const;
+export const UNRESOLVED = ["PENDING", "CONFIRMED"] as const;
 
-export type DbClient = Prisma.TransactionClient | typeof prisma;
+export const dateSchema = z.iso.date().refine((date) => date >= "1900-01-01" && date <= "9998-12-31");
+export const idSchema = z.string().min(1).max(100);
+export const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const endClock = z.union([clock, z.literal("24:00")]);
+export const hourSchema = z.string().regex(/^([01]\d|2[0-3]):00$/);
+export const intervalSchema = z.object({ start: clock, end: endClock }).refine(
+  ({ start, end }) => start < end,
+  { message: "La hora final debe ser posterior a la inicial." },
+);
+export const hoursSchema = z.array(intervalSchema).max(12).refine(disjoint);
+export const weekSchema = z.array(z.object({
+  day: z.number().int().min(0).max(6), start: clock, end: endClock,
+})).max(84).refine((week) => Array.from({ length: 7 }, (_, day) =>
+  disjoint(week.filter((entry) => entry.day === day)),
+).every(Boolean));
 
-const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export type Interval = z.infer<typeof intervalSchema>;
+export type WeeklyHours = z.infer<typeof weekSchema>;
+export const ALL_HOURS = Array.from({ length: 24 }, (_, hour) => ({
+  start: toTime(hour * HOUR), end: toTime((hour + 1) * HOUR),
+}));
+export const DEFAULT_WEEK: WeeklyHours = [1, 2, 3, 4, 5, 6].map((day) => ({
+  day, start: "11:00", end: "20:00",
+}));
 
-/**
- * Statuses that occupy the chair for the purpose of conflict checks.
- *
- *  - PENDING / PENDING_PAYMENT / CONFIRMED → block the slot.
- *  - CANCELLED / NO_SHOW                   → free the slot.
- *  - COMPLETED                             → free for *future* slots; the
- *    completed appointment is in the past and physically already happened,
- *    so it cannot conflict with anything yet to come.
- *
- * COMPLETED is intentionally excluded: querying a future date will never
- * surface a COMPLETED row (its `appointmentDate` is older), and querying
- * the same day will only surface earlier slots that physically already
- * happened. Excluding COMPLETED keeps the query selective and matches the
- * existing availability UI semantics.
- */
-export const BLOCKING_APPOINTMENT_STATUSES = [
-  AppointmentStatus.PENDING,
-  AppointmentStatus.PENDING_PAYMENT,
-  AppointmentStatus.CONFIRMED,
-] as const;
+export function dbDate(date: string) {
+  return new Date(date + "T00:00:00Z");
+}
 
-export type SchedulingConflictKind =
-  | "OVERLAPPING_APPOINTMENT"
-  | "OVERLAPPING_BLOCKED_SLOT";
+export function dateKey(date: Date) {
+  return date.toISOString().slice(0, 10);
+}
 
-export class SchedulingConflictError extends Error {
-  constructor(
-    public kind: SchedulingConflictKind,
-    public conflictId: string,
-    message: string = kind
-  ) {
-    super(message);
+export function addDays(date: string, days: number) {
+  const result = dbDate(date);
+  result.setUTCDate(result.getUTCDate() + days);
+  return dateKey(result);
+}
+
+export function shiftMonth(month: string, months: number) {
+  const day = dbDate(month + "-01");
+  day.setUTCMonth(day.getUTCMonth() + months);
+  return dateKey(day).slice(0, 7);
+}
+
+export function startOfWeek(date: string) {
+  return addDays(date, -((dbDate(date).getUTCDay() + 6) % 7));
+}
+
+export function bookingWindow(bookingDays: number, now = new Date()) {
+  const today = getTodayInputValue(now);
+  return { today, lastDate: addDays(today, bookingDays) };
+}
+
+export function instant(date: string, time: string) {
+  if (time === "24:00") return instant(addDays(date, 1), "00:00");
+  return zonedTimeToUtc(date + "T" + time + ":00", BUSINESS_TIME_ZONE);
+}
+
+export function toTime(minutes: number) {
+  return String(Math.floor(minutes / 60)).padStart(2, "0") + ":" + String(minutes % 60).padStart(2, "0");
+}
+
+export function overlaps(a: Interval, b: Interval) {
+  return a.start < b.end && b.start < a.end;
+}
+
+function disjoint(hours: Interval[]) {
+  return hours.every((range, i) => range.start < range.end &&
+    hours.slice(i + 1).every((other) => !overlaps(range, other)));
+}
+
+function covers(hours: Interval[], range: Interval) {
+  let end = range.start;
+  for (const segment of [...hours].sort((a, b) => a.start.localeCompare(b.start))) {
+    if (segment.start <= end && segment.end > end) end = segment.end;
+    if (end >= range.end) return true;
   }
+  return false;
 }
 
-function timeToMinutesSafe(value: string) {
-  if (!TIME_RE.test(value)) {
-    throw new Error("INVALID_TIME");
-  }
-  const [hours, minutes] = value.split(":").map(Number);
-  return hours * 60 + minutes;
+export function withinHours(date: string, range: Interval, business: WeeklyHours, barber: WeeklyHours | null, exception?: Interval[]) {
+  const day = dbDate(date).getUTCDay();
+  const businessDay = business.filter((entry) => entry.day === day);
+  const barberDay = exception ?? (barber ?? business).filter((entry) => entry.day === day);
+  return covers(businessDay, range) && covers(barberDay, range);
 }
 
-/**
- * Open-interval overlap between two `HH:mm` ranges. Touching ranges
- * (e.g. 10:00–10:45 vs 10:45–11:30) do not overlap.
- */
-export function doTimeRangesOverlap(
-  aStart: string,
-  aEnd: string,
-  bStart: string,
-  bEnd: string
-): boolean {
-  return (
-    timeToMinutesSafe(aStart) < timeToMinutesSafe(bEnd) &&
-    timeToMinutesSafe(aEnd) > timeToMinutesSafe(bStart)
-  );
-}
+export type SlotState = "available" | "blocked" | "unavailable" | "occupied";
 
-export type DateTimeRangeInput = {
+export function slotState(input: {
   date: string;
-  startTime: string;
-  endTime: string;
-};
-
-/**
- * Returns the absolute UTC instants for the start/end of an appointment,
- * useful for cross-day reasoning, audit metadata, and rejecting past slots.
- */
-export function getAppointmentDateTimeRange(input: DateTimeRangeInput) {
-  if (!DATE_RE.test(input.date)) {
-    throw new Error("INVALID_DATE");
-  }
-  if (!TIME_RE.test(input.startTime) || !TIME_RE.test(input.endTime)) {
-    throw new Error("INVALID_TIME");
-  }
-
-  const startDateTime = new Date(`${input.date}T${input.startTime}:00.000Z`);
-  const endDateTime = new Date(`${input.date}T${input.endTime}:00.000Z`);
-
-  if (endDateTime.getTime() <= startDateTime.getTime()) {
-    throw new Error("INVALID_RANGE");
-  }
-
-  return { startDateTime, endDateTime };
+  range: Interval;
+  business: WeeklyHours;
+  barber: WeeklyHours | null;
+  exception?: Interval[];
+  blocks: Interval[];
+  reservations: Interval[];
+  active: boolean;
+  bookingDays: number;
+  now: Date;
+}): SlotState {
+  const { date, range, business, barber, exception, blocks, reservations, active, bookingDays, now } = input;
+  if (reservations.some((reservation) => overlaps(reservation, range))) return "occupied";
+  if (blocks.some((block) => overlaps(block, range))) return "blocked";
+  if (!active || !withinHours(date, range, business, barber, exception)) return "unavailable";
+  const today = getTodayInputValue(now);
+  if (date < today || date > addDays(today, bookingDays)) return "unavailable";
+  const start = instant(date, range.start);
+  const end = instant(date, range.end);
+  return start > now && end.getTime() - start.getTime() === HOUR * 60_000 ? "available" : "unavailable";
 }
 
-export type SlotConflictParams = {
-  barberId: string;
-  /** Already converted via `dateStringToDbDate(...)`. */
-  appointmentDate: Date;
-  startTime: string;
-  endTime: string;
-  /** Optional: ignore this appointment id when re-checking (e.g. update flow). */
-  ignoreAppointmentId?: string;
-  /** Optional: ignore this blocked-slot id when re-checking. */
-  ignoreBlockedSlotId?: string;
-};
-
-/**
- * Returns the first overlapping ACTIVE appointment for the given barber/date,
- * or `null` if none exists. Active = `BLOCKING_APPOINTMENT_STATUSES`.
- *
- * The DB query selects rows on the same `(barberId, appointmentDate)` and
- * uses string comparison on `startTime` / `endTime` (both `VARCHAR(5)` and
- * lexicographically aligned with chronological order in the `HH:mm` format).
- *
- * The composite index `(barberId, appointmentDate, startTime)` makes this
- * efficient.
- */
-export async function findOverlappingActiveAppointment(
-  db: DbClient,
-  params: SlotConflictParams
-): Promise<{ id: string; startTime: string; endTime: string } | null> {
-  const overlapping = await db.appointment.findFirst({
-    where: {
-      barberId: params.barberId,
-      appointmentDate: params.appointmentDate,
-      status: { in: [...BLOCKING_APPOINTMENT_STATUSES] },
-      ...(params.ignoreAppointmentId
-        ? { id: { not: params.ignoreAppointmentId } }
-        : {}),
-      // Open-interval overlap: existing.start < requested.end
-      // AND existing.end > requested.start
-      AND: [
-        { startTime: { lt: params.endTime } },
-        { endTime: { gt: params.startTime } },
-      ],
-    },
-    select: { id: true, startTime: true, endTime: true },
-  });
-
-  return overlapping;
-}
-
-/**
- * Returns the first overlapping blocked slot for the given barber/date,
- * or `null` if none exists.
- */
-export async function findOverlappingBlockedSlot(
-  db: DbClient,
-  params: SlotConflictParams
-): Promise<{ id: string; startTime: string; endTime: string } | null> {
-  const overlapping = await db.blockedSlot.findFirst({
-    where: {
-      barberId: params.barberId,
-      blockDate: params.appointmentDate,
-      ...(params.ignoreBlockedSlotId
-        ? { id: { not: params.ignoreBlockedSlotId } }
-        : {}),
-      AND: [
-        { startTime: { lt: params.endTime } },
-        { endTime: { gt: params.startTime } },
-      ],
-    },
-    select: { id: true, startTime: true, endTime: true },
-  });
-
-  return overlapping;
-}
-
-/**
- * Re-checks both active appointments and blocked slots for the given
- * barber / date / time range, throwing `SchedulingConflictError` on the
- * first conflict found.
- *
- * Designed to be called *inside* a Prisma transaction so the read sees
- * the same snapshot as the subsequent write. Combined with the
- * Serializable isolation level used by `createAppointment`, this lets
- * the application-layer check approximate the strength of a real
- * exclusion constraint until a Postgres GiST exclusion can be deployed
- * (TODO Phase 9).
- */
-export async function assertSlotIsAvailable(
-  db: DbClient,
-  params: SlotConflictParams
-): Promise<void> {
-  const appointment = await findOverlappingActiveAppointment(db, params);
-  if (appointment) {
-    throw new SchedulingConflictError(
-      "OVERLAPPING_APPOINTMENT",
-      appointment.id,
-      `OVERLAPS_APPOINTMENT_${appointment.startTime}_${appointment.endTime}`
-    );
-  }
-
-  const blocked = await findOverlappingBlockedSlot(db, params);
-  if (blocked) {
-    throw new SchedulingConflictError(
-      "OVERLAPPING_BLOCKED_SLOT",
-      blocked.id,
-      `OVERLAPS_BLOCKED_${blocked.startTime}_${blocked.endTime}`
-    );
-  }
+export function storedRange(row: { startTime: string; endTime: string }): Interval {
+  const result = intervalSchema.safeParse({ start: row.startTime, end: row.endTime });
+  return result.success ? result.data : { start: "00:00", end: "24:00" };
 }

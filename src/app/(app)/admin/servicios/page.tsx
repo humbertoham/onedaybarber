@@ -1,16 +1,6 @@
-import AdminHeader from "@/components/admin/AdminHeader";
-import AdminPageFrame from "@/components/admin/AdminPageFrame";
 import AdminServicesClient from "@/components/admin/AdminServicesClient";
+import AdminHeader from "@/components/admin/AdminHeader";
 
-export default function AdminServiciosPage() {
-  return (
-    <AdminPageFrame>
-      <AdminHeader
-        title="Servicios"
-        description="Administra servicios reales, precios, duracion y disponibilidad para el flujo de reservas."
-      />
-
-      <AdminServicesClient />
-    </AdminPageFrame>
-  );
+export default function Page() {
+  return <><AdminHeader title="Servicios" description="Todas las citas duran 60 minutos." /><AdminServicesClient /></>;
 }
